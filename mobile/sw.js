@@ -1,8 +1,8 @@
 /* zenX Mobile service worker: app shell cache only.
    Store API responses are never cached here (the app keeps its own
    read-only snapshot in localStorage with a stale banner). */
-const CACHE = 'zenx-mobile-v2';
-const SHELL = ['./', 'index.html', 'style.css?v=2', 'app.js?v=2', 'demo.js?v=2',
+const CACHE = 'zenx-mobile-v3';
+const SHELL = ['./', 'index.html', 'style.css?v=3', 'app.js?v=3', 'demo.js?v=3',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

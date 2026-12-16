@@ -8,7 +8,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
 const money = (n, cur) => (cur && cur !== 'USD' ? cur + ' ' : '$') +
   Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const num = n => Number(n || 0).toLocaleString();
-const LS = { profiles: 'zenxMobileProfiles', active: 'zenxMobileActive', cache: 'zenxMobileCache' };
+const LS = { profiles: 'zenxMobileProfiles', active: 'zenxMobileActive', cache: 'zenxMobileCache',
+  alerts: 'zenxMobileAlerts', lastOrder: 'zenxMobileLastOrderId' };
 
 let profiles = load(LS.profiles, []);          // [{id,name,url,token}]
 let activeId = localStorage.getItem(LS.active) || '';
@@ -26,6 +27,136 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.re
 function banner(msg) { const b = $('#banner');
   if (!msg) { b.classList.add('hidden'); b.textContent = ''; return; }
   b.textContent = msg; b.classList.remove('hidden'); }
+
+/* ---------------- New-order alerts ----------------
+   Polls orders every 60s while the app is open. The highest order ID seen
+   is stored per store profile; the first pull for a store only sets that
+   baseline (existing orders never alert). A newer order chimes (WebAudio,
+   no sound file), vibrates, shows a tap-to-open banner, and posts a
+   browser notification if permission was granted. */
+let alertSettings = Object.assign({ sound: true }, load(LS.alerts, {}));
+let audioCtx = null;
+const alertStats = { chimes: 0, alerts: 0, polls: 0 };
+function saveAlertSettings() { save(LS.alerts, alertSettings); }
+function unlockAudio() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  } catch { return null; }
+}
+let userInteracted = false;
+document.addEventListener('pointerdown', () => {
+  userInteracted = true;
+  if (alertSettings.sound) unlockAudio();
+});
+function playChime() {
+  if (!alertSettings.sound) return false;
+  const ctx = unlockAudio();
+  if (!ctx) return false;
+  try {
+    const notes = [880, 1174.66, 1567.98];           // A5, D6, G6
+    notes.forEach((freq, i) => {
+      const t0 = ctx.currentTime + i * 0.16;
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.type = 'sine'; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.35, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.55);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0); osc.stop(t0 + 0.6);
+    });
+    alertStats.chimes++;
+    return true;
+  } catch { return false; }
+}
+function showOrderAlert(order, extraCount) {
+  const el = $('#orderAlert'); if (!el) return;
+  el.innerHTML = `<button class="alertMain" id="orderAlertOpen">🔔 <strong>New order #${order.id}</strong>` +
+    ` · ${esc(order.customer || '')} · ${money(order.total, order.currency)}` +
+    (extraCount > 0 ? ` <small>(+${extraCount} more)</small>` : '') +
+    `<br><small>Tap to open the order</small></button>` +
+    `<button class="alertClose" id="orderAlertClose" aria-label="Dismiss">✕</button>`;
+  el.classList.remove('hidden');
+  $('#orderAlertOpen').onclick = () => { el.classList.add('hidden'); tab = 'orders'; render(); openOrder(order.id); };
+  $('#orderAlertClose').onclick = () => el.classList.add('hidden');
+}
+function notifyNewOrder(order) {
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const n = new Notification('New order #' + order.id, {
+        body: (order.customer || '') + ' · ' + money(order.total, order.currency),
+        tag: 'zenx-order-' + order.id, icon: 'icons/icon-192.png' });
+      n.onclick = () => { window.focus(); n.close(); tab = 'orders'; render(); openOrder(order.id); };
+    }
+  } catch {}
+}
+function alertNewOrders(fresh) {
+  if (!fresh.length) return;
+  alertStats.alerts += fresh.length;
+  playChime();
+  try { if (userInteracted && navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch {}
+  const latest = fresh[fresh.length - 1];
+  showOrderAlert(latest, fresh.length - 1);
+  notifyNewOrder(latest);
+}
+/* Returns the orders that alerted. First sight of a store = baseline only. */
+function checkNewOrders(orders, profileKey) {
+  if (!orders || !orders.length) return [];
+  const seen = load(LS.lastOrder, {});
+  const maxId = Math.max(...orders.map(o => Number(o.id) || 0));
+  if (seen[profileKey] == null) {           // first connect: no alert storm
+    seen[profileKey] = maxId; save(LS.lastOrder, seen);
+    return [];
+  }
+  const fresh = orders.filter(o => Number(o.id) > seen[profileKey])
+    .sort((a, b) => Number(a.id) - Number(b.id));
+  if (maxId > seen[profileKey]) { seen[profileKey] = maxId; save(LS.lastOrder, seen); }
+  if (fresh.length) alertNewOrders(fresh);
+  return fresh;
+}
+const alertProfileKey = () => demo ? 'demo' : (activeId || 'none');
+let polling = false;
+async function pollOrders() {
+  if (polling || !navigator.onLine) return;
+  if (demo) { alertStats.polls++; if (data) checkNewOrders(data.orders, 'demo'); return; }
+  if (!active()) return;
+  polling = true; alertStats.polls++;
+  try {
+    const r = await api('orders', { query: { limit: 20 } });
+    const items = r.items || [];
+    const fresh = checkNewOrders(items, activeId);
+    if (fresh.length && data) {
+      const known = new Set(data.orders.map(o => Number(o.id)));
+      data.orders = [...fresh.filter(o => !known.has(Number(o.id))).reverse(), ...data.orders];
+      data.fetchedAt = Date.now();
+      save(LS.cache, { profileId: activeId, data });
+      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+      if (!typing && $('#sheet').classList.contains('hidden') &&
+          (tab === 'orders' || tab === 'dashboard')) render();
+    }
+  } catch { /* silent: next poll or manual refresh will surface errors */ }
+  polling = false;
+}
+function simulateDemoOrder() {
+  const orders = window.ZENX_DEMO.orders;
+  const id = Math.max(...orders.map(o => o.id)) + 1;
+  const order = { id, customers_id: 12, customer: 'Demo Contractor LLC',
+    email: 'demo@example.com', date: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    status_id: 1, status: 'Pending', payment_method: 'Credit Card',
+    shipping_method: 'UPS Ground', total: 96.16, currency: 'USD' };
+  orders.unshift(order);
+  if (data && demo) data.orders = orders;
+  checkNewOrders(orders, 'demo');
+  if (tab === 'orders') render();
+  return order;
+}
+/* Exposed for the headless smoke test (and harmless in production). */
+window.ZENX_MOBILE_ALERTS = { checkNewOrders, playChime, pollOrders, simulateDemoOrder,
+  stats: alertStats, settings: () => alertSettings,
+  setSound: on => { alertSettings.sound = !!on; saveAlertSettings(); } };
 
 /* ---------------- API ---------------- */
 async function api(action, opts = {}) {
@@ -54,6 +185,7 @@ async function pullAll() {
     data = { store: d.store, reports: d.reports, orders: d.orders, statuses: d.statuses,
       customers: d.customers, products: d.products, fetchedAt: Date.now() };
     banner('Demo mode — sample data, nothing is sent anywhere.');
+    checkNewOrders(data.orders, 'demo');
     return;
   }
   const ping = await api('ping');
@@ -65,6 +197,7 @@ async function pullAll() {
     customers: customers.items || [], products: null, fetchedAt: Date.now() };
   save(LS.cache, { profileId: activeId, data });
   banner('');
+  checkNewOrders(data.orders, activeId);
 }
 function loadCache() {
   const c = load(LS.cache, null);
@@ -183,7 +316,17 @@ function productList(items) {
 }
 function viewStores() {
   return `<h2>Stores</h2>
-  ${demo ? '<div class="card"><strong>Demo mode</strong><p class="mut">Sample data only. Connect a store below to manage it for real.</p></div>' : ''}
+  ${demo ? '<div class="card"><strong>Demo mode</strong><p class="mut">Sample data only. Connect a store below to manage it for real.</p><button class="btn ghost" id="simOrderBtn">🔔 Simulate a new order (test alert)</button></div>' : ''}
+  <div class="card"><h3 style="margin-top:0">🔔 New-order alerts</h3>
+    <label style="display:flex;gap:8px;align-items:center;font-weight:400">
+      <input type="checkbox" id="alertSoundToggle" style="width:auto;margin:0" ${alertSettings.sound ? 'checked' : ''}>
+      Play a sound when a new order comes in</label>
+    <span class="row" style="margin-top:10px">
+      <button class="btn ghost" id="testSoundBtn">▶ Test sound</button>
+      <button class="btn ghost" id="notifyBtn">Enable notifications</button></span>
+    <p class="mut small" id="notifyStatus"></p>
+    <p class="mut small">While the app is open and connected it checks for new orders every 60 seconds. A new order chimes, vibrates, and shows a banner you can tap to open it. Tap <strong>Test sound</strong> once so the phone allows the app to make sound. Existing orders never alert — only orders that arrive after you connect.</p>
+  </div>
   <ul class="list">${profiles.map(p => `<li>
     <span class="row"><strong>${esc(p.name)}</strong>${p.id === activeId && !demo ? '<span class="pill ok">Active</span>' : ''}</span>
     <small class="mut">${esc(p.url)}</small>
@@ -470,6 +613,27 @@ function render() {
   const cb = $('#connectBtn'); if (cb) cb.onclick = connectStore;
   const db = $('#demoBtn'); if (db) db.onclick = toggleDemo;
   const db2 = $('#demoBtn2'); if (db2) db2.onclick = toggleDemo;
+  const sim = $('#simOrderBtn'); if (sim) sim.onclick = () => simulateDemoOrder();
+  const ast = $('#alertSoundToggle'); if (ast) ast.onchange = () => {
+    alertSettings.sound = ast.checked; saveAlertSettings();
+    if (ast.checked) { unlockAudio(); playChime(); }
+    toast('New-order sound ' + (ast.checked ? 'on' : 'off')); };
+  const tsb = $('#testSoundBtn'); if (tsb) tsb.onclick = () => {
+    if (!alertSettings.sound) { toast('Sound is off — turn it on above first'); return; }
+    unlockAudio();
+    toast(playChime() ? '🔔 That is the new-order chime' : 'Sound not available in this browser'); };
+  const nb = $('#notifyBtn'), ns = $('#notifyStatus');
+  if (ns) ns.textContent = !('Notification' in window) ? 'Browser notifications are not supported here — the in-app banner and chime still work.'
+    : Notification.permission === 'granted' ? 'Browser notifications are on.'
+    : Notification.permission === 'denied' ? 'Browser notifications are blocked in the browser settings — the in-app banner and chime still work.'
+    : 'Browser notifications are off (optional — the in-app banner and chime work without them).';
+  if (nb) nb.onclick = async () => {
+    if (!('Notification' in window)) { toast('Notifications not supported in this browser'); return; }
+    try {
+      const perm = await Notification.requestPermission();
+      toast(perm === 'granted' ? 'Notifications on' : 'Notifications ' + perm);
+    } catch { toast('Could not ask for notification permission'); }
+    render(); };
   v.querySelectorAll('[data-switch]').forEach(b => b.onclick = () => {
     activeId = b.dataset.switch; localStorage.setItem(LS.active, activeId);
     demo = false; data = null; tab = 'dashboard'; render(); refresh(); });
@@ -534,5 +698,7 @@ document.querySelectorAll('#tabbar .tab').forEach(t => t.onclick = () => { tab =
 $('#refreshBtn').onclick = refresh;
 window.addEventListener('online', () => { if (active() && !demo) refresh(); });
 window.addEventListener('offline', () => loadCache() || banner('You are offline.'));
+setInterval(pollOrders, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollOrders(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (active() && !demo) { loadCache(); render(); refresh(); } else render();

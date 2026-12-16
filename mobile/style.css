@@ -45,3 +45,6 @@ canvas.chart{width:100%;height:150px}
 a{color:var(--navy2)}
 @keyframes zxspin{to{transform:rotate(360deg)}}
 .iconbtn.spinning{animation:zxspin .8s linear infinite;opacity:.75}
+.orderAlert{position:sticky;top:calc(62px + env(safe-area-inset-top));z-index:30;margin:10px 12px 0;display:flex;gap:8px;align-items:stretch;background:var(--amber);color:var(--navy);border-radius:12px;padding:10px 12px;box-shadow:0 4px 16px rgba(11,42,74,.25);font-size:15px}
+.orderAlert .alertMain{all:unset;flex:1;cursor:pointer;line-height:1.35}
+.orderAlert .alertClose{background:rgba(11,42,74,.12);border:0;border-radius:9px;color:var(--navy);font-size:16px;padding:0 12px;cursor:pointer}

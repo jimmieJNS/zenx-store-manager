@@ -78,3 +78,19 @@ secrets; each phone connects with its own saved token.
 - Top refresh button spins while reloading and confirms when updated; with no store connected it opens the connect form.
 - Order detail and customer detail have an **Email Customer** button: pick a template (order update, question, pickup ready, shipping update, blank), edit, confirm, send from the store (audit-logged, noted on the order), or open in your mail app instead.
 - If the phone still shows the old version: close the app fully and reopen; if needed remove the home-screen icon, open https://yourstore.com/zenx-mobile/ (JNS live: https://jnsflooringandsupplies.com/zenx-mobile/) in the browser, refresh once, then Add to Home Screen again.
+
+## Update Dec 16, 2026 (new-order alert sound)
+- While the app is open and connected, it checks for new orders every
+  60 seconds. A new order plays a chime, vibrates the phone, and shows
+  a **🔔 New order #… $…** banner — tap it to open the order. If you
+  allow browser notifications, you also get a notification.
+- **Turn it on:** Stores tab → **New-order alerts** → sound toggle on,
+  then tap **▶ Test sound** once (phones only let an app make sound
+  after you tap something). **Enable notifications** is optional.
+- Existing orders never alert: the first pull after connecting just
+  remembers the newest order number, and only orders that arrive after
+  that chime. The setting and last-seen order are remembered per store.
+- Try it without a real order: **Try demo data** → Stores tab →
+  **🔔 Simulate a new order (test alert)**.
+- Alerts only fire while the app is open (foreground or recently used);
+  this is not a push-notification service, so a closed app stays quiet.
