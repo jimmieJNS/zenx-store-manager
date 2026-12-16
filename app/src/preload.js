@@ -16,5 +16,6 @@ contextBridge.exposeInMainWorld('zenx', {
   secretsGet: key => ipcRenderer.invoke('secrets:get', key),
   secretsSet: (key, value) => ipcRenderer.invoke('secrets:set', key, value),
   fetchText: url => ipcRenderer.invoke('fetch:text', url),
+  promptSync: (message, value) => ipcRenderer.sendSync('zenx:prompt', String(message || ''), value == null ? '' : String(value)),
   platform: process.platform
 });

@@ -19,6 +19,20 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
 app.whenReady().then(createWindow);
+// Electron has no window.prompt(); provide a modal input dialog instead.
+// Renderer blocks on sendSync while this modal collects the value.
+ipcMain.on('zenx:prompt', (event, message, value) => {
+  const modal = new BrowserWindow({
+    parent: win, modal: true, width: 460, height: 240, resizable: false,
+    autoHideMenuBar: true, title: 'zenX Store Manager', backgroundColor: '#102a4c',
+    webPreferences: { preload: path.join(__dirname, 'prompt-preload.js'), contextIsolation: true, nodeIntegration: false }
+  });
+  let answered = false;
+  const finish = result => { if (!answered) { answered = true; event.returnValue = result; if (!modal.isDestroyed()) modal.close(); } };
+  ipcMain.once('zenx:prompt-result', (_e, result) => finish(result));
+  modal.on('closed', () => finish(null));
+  modal.loadFile(path.join(__dirname, 'prompt.html'), { query: { message: String(message || ''), value: String(value || '') } });
+});
 app.on('window-all-closed', () => app.quit());
 
 ipcMain.handle('profile:load', () => {

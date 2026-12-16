@@ -6,6 +6,8 @@
 // is pressed. Demo data covers every view (and respects the edition); pulled
 // data + pending edits persist locally for offline work.
 const $ = s => document.querySelector(s);
+// Electron does not support window.prompt(); route it to our modal dialog.
+window.prompt = (message, value) => window.zenx.promptSync(message, value);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const status = m => $('#status').textContent = m;
 const money = v => '$' + Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -921,6 +923,44 @@ function renderAll() {
   buildRibbon();
 }
 
+// ---------- new-order alert sound ----------
+let lastSeenOrderId = null, orderAlertTimer = null;
+function playOrderAlert() {
+  if (localStorage.getItem('zenxOrderAlertSound') === 'off') return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [880, 1174, 880].forEach((freq, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = freq; o.type = 'sine';
+      g.gain.setValueAtTime(0.25, ctx.currentTime + i * 0.22);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.22 + 0.2);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(ctx.currentTime + i * 0.22); o.stop(ctx.currentTime + i * 0.22 + 0.21);
+    });
+  } catch {}
+}
+window.zenxTestOrderAlert = playOrderAlert;
+function startOrderAlerts() {
+  lastSeenOrderId = state.orders.reduce((m, o) => Math.max(m, Number(o.id) || 0), 0);
+  if (orderAlertTimer) clearInterval(orderAlertTimer);
+  orderAlertTimer = setInterval(async () => {
+    if (state.demo || document.hidden && false) return;
+    try {
+      const r = await api('orders', { query: { limit: 20 } });
+      const fresh = (r.items || []).filter(o => Number(o.id) > lastSeenOrderId);
+      if (!fresh.length) return;
+      lastSeenOrderId = Math.max(lastSeenOrderId, ...fresh.map(o => Number(o.id)));
+      state.orders = [...fresh, ...state.orders.filter(o => !fresh.some(f => String(f.id) === String(o.id)))];
+      playOrderAlert();
+      const o = fresh[0];
+      status(`🔔 New order #${o.id} — ${o.customer || ''} ${money(o.total)}`);
+      if (window.Notification && Notification.permission === 'granted')
+        new Notification(`New order #${o.id}`, { body: `${o.customer || ''} ${money(o.total)}` });
+      if (currentTab === 'orders') renderView32('orders');
+    } catch {}
+  }, 60000);
+}
+
 // ---------- pull / demo / push products ----------
 async function pullPaged(action, label) {
   const items = []; let offset = 0, total = Infinity;
@@ -993,7 +1033,7 @@ async function pullAll() {
   await grab('zenX Books', async () => { state.books = await api('books'); });
   state.changed.clear(); state.pending = {}; state.demo = false;
   await window.zenx.saveProfile({ storeUrl: $('#storeUrl').value.trim(), token: $('#token').value.trim() });
-  saveCache(); renderAll(); switchTab(currentTab);
+  saveCache(); renderAll(); switchTab(currentTab); startOrderAlerts();
   const ps = pluginSummaryComputed();
   const booksNote = state.books
     ? (state.books.available === false ? ' Zen Books not installed on this store.'
@@ -2393,7 +2433,7 @@ $('#bulkCatBtn').onclick = () => { const c = $('#bulkCat').value;
   bulk(p => { const s = new Set(String(p.categories || '').split('|').filter(Boolean)); s.add(c); p.categories = [...s].join('|'); }, 'Category assign'); };
 const TABS = ALL_TABS;
 $('#helpBtn').onclick = () => switchTab('help');
-$('#licenseBtn').onclick = openLicense;
+{ const lb = $('#licenseBtn'); if (lb) lb.onclick = openLicense; }
 $('#licActivate').onclick = () => activateLicense().catch(e => { $('#licStatus').textContent = 'Activation failed: ' + e.message; });
 $('#licRemove').onclick = () => removeLicense().catch(e => { $('#licStatus').textContent = 'Remove failed: ' + e.message; });
 $('#licClose').onclick = () => $('#licenseDialog').close();
