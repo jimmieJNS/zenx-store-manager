@@ -1,0 +1,55 @@
+{
+  "author": "JNS Flooring and Supplies Inc.",
+  "build": {
+    "appId": "com.jnsflooring.zenxstoremanager",
+    "asar": true,
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "portable": {
+      "artifactName": "zenX-Store-Manager-${version}-portable.exe"
+    },
+    "productName": "zenX Store Manager",
+    "win": {
+      "artifactName": "zenX-Store-Manager-${version}-${arch}.${ext}",
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        "portable",
+        "zip"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "Office",
+      "artifactName": "zenX-Store-Manager-${version}-x86_64.${ext}",
+      "synopsis": "zenX Store Manager for Zen Cart",
+      "description": "Desktop store manager for Zen Cart: category tree, bulk edit, import/export, orders, customers, shipping, configuration, reports, plugin detection and zenX Books. Fully unlocked \u2014 no trial, no popup."
+    },
+    "appImage": {
+      "artifactName": "zenX-Store-Manager-${version}-x86_64.${ext}"
+    }
+  },
+  "description": "zenX Store Manager for Zen Cart \u2014 eMagicOne-style desktop manager with Favorites/Store/Reports/Tools/Addons/Settings/Links ribbon: categories & products, orders, customers, email templates, SaleMaker, taxes, currencies, users & permissions, backup/restore, diagnostics, raw table editor, custom SQL, scheduled tasks, integrations, plugin detection and zenX Books. Fully unlocked Pro for everyone \u2014 no trial, no popup, no limits. All product database fields editable.",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "license": "GPL-2.0-only",
+  "main": "src/main.js",
+  "name": "zenx-store-manager",
+  "scripts": {
+    "dist:win": "electron-builder --win portable zip --x64",
+    "start": "electron .",
+    "test": "node test/csv.test.js && node test/formats.test.js && node test/helpers.test.js && node test/license.test.js && node test/views32.test.js",
+    "dist:linux": "electron-builder --linux AppImage --x64"
+  },
+  "version": "3.2.1"
+}

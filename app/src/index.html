@@ -1,0 +1,186 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' https: data:; frame-src 'self' about: data: blob:">
+<title>zenX Store Manager 3.2.1</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header id="titlebar">
+  <div class="brand"><div class="mark">zX</div>
+    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.2.1</span></h1><span id="storeLabel">Not connected</span></div>
+  </div>
+  <div class="connect">
+    <input id="storeUrl" placeholder="https://yourstore.com" spellcheck="false">
+    <input id="token" type="password" placeholder="Access token from Zen Cart admin">
+  </div>
+  <button id="connectBtn" class="primary">⇩ Connect / Pull</button>
+  <button id="demoBtn">▶ Demo</button>
+  <button id="pushBtn" class="primary" disabled>⇪ Push products</button>
+  <span id="changedBadge"></span>
+  <span id="editionBadge" title="Store Manager edition">Pro</span>
+  <button id="helpBtn" title="Help / FAQ">❓ Help</button>
+  <button id="licenseBtn">License</button>
+</header>
+<nav id="ribbon" aria-label="Store Manager ribbon">
+  <div id="ribbonTabs" role="tablist"></div>
+  <div id="ribbonButtons"></div>
+</nav>
+<div id="ribbonMenu" hidden></div>
+<div id="workspace">
+  <aside id="sidebar">
+    <div id="treePanel">
+      <div class="tree-head"><strong>Category tree</strong>
+        <span class="tree-tools">
+          <button id="treeExpandBtn" title="Expand top levels">Expand</button>
+          <button id="treeCollapseBtn" title="Collapse all">Collapse</button>
+        </span></div>
+      <input id="treeSearch" placeholder="Search categories…" spellcheck="false">
+      <div id="catTree" role="tree"></div>
+      <p class="hint tree-hint"><b>All Products</b> at the top shows everything; click a category (e.g. Flooring) to work just that branch. Drag a product row onto a category to assign it; drag a category onto another to move it. ＋ add sub · ✎ rename · ⏻ on/off. Right-click any ribbon button to pin it to Favorites.</p>
+    </div>
+  </aside>
+  <main id="main">
+  <section id="tab-favorites" hidden></section>
+  <section id="tab-categories" hidden>
+    <div class="view-head">
+      <div><h2 id="catViewTitle">Categories &amp; Products</h2>
+      <p id="catViewSub" class="muted">All products. Pick a category on the left to work one branch at a time.</p></div>
+      <span class="view-head-btns">
+        <button id="catAddSubBtn">＋ Add subcategory</button>
+        <button id="catEditToggle">Edit categories</button>
+      </span>
+    </div>
+    <div id="categoriesHost">
+   <div id="productPanel">
+    <div class="view-head" style="display:none">
+      <div><h2 id="productViewTitle">All products</h2>
+      <p id="productViewSub" class="muted"></p></div>
+    </div>
+    <div class="toolbar">
+      <input id="search" placeholder="Search name, model, manufacturer…">
+      <select id="statusFilter"><option value="">All statuses</option><option value="1">Active</option><option value="0">Inactive</option></select>
+      <select id="catFilter"><option value="">All categories</option></select>
+      <select id="productFormat" title="Export / import format">
+        <option value="csv">CSV</option><option value="xml">XML</option><option value="xlsx">Excel .xlsx</option>
+      </select>
+      <button id="exportBtn">Export</button>
+      <button id="importBtn">Import…</button>
+      <span id="rowInfo"></span>
+    </div>
+    <div class="bulk">
+      <strong>Bulk edit selected:</strong>
+      <label>Price <select id="bulkPriceMode"><option value="pct">% change</option><option value="set">set to $</option><option value="add">add $</option></select>
+      <input id="bulkPriceVal" type="number" step="0.01" placeholder="10"></label>
+      <button id="bulkPriceBtn">Apply price</button>
+      <label>Qty <input id="bulkQty" type="number" step="1" placeholder="0"></label>
+      <button id="bulkQtyBtn">Set qty</button>
+      <button id="bulkOnBtn">Activate</button><button id="bulkOffBtn">Deactivate</button>
+      <button id="bulkFreeBtn">Free shipping</button><button id="bulkCallBtn">Call for price</button>
+      <label>Category <select id="bulkCat"></select></label>
+      <button id="bulkCatBtn">Assign</button>
+    </div>
+    <div class="gridwrap tall"><table id="grid"><thead><tr>
+      <th><input type="checkbox" id="checkAll"></th><th>ID</th><th>Image</th><th>Model</th><th>Name</th><th>Manufacturer</th>
+      <th>Price $</th><th>Qty</th><th>Weight</th><th>Active</th><th>Free ship</th><th>Call price</th><th>Categories</th><th>Modified</th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="hint">Edit cells directly — changed rows highlight. Click a row to inspect it on the right (every product database field is editable there); drag a row onto the category tree to assign it. Nothing reaches the store until you press <b>Push products</b> (other views have their own Push buttons). Work offline anytime; your pulled store and pending edits are saved on this computer. Import (CSV/XML/Excel) matches by <b>id</b> first, then <b>model</b>; columns: id, model, name, price, quantity, weight, status, free_shipping, call_for_price, image, categories (IDs separated by |).</p>
+   </div>
+    </div>
+    <div id="categoryEditWrap" hidden>
+      <h2 class="section">Category settings</h2>
+      <p class="hint">Rename categories, change parent / active / sort order / image path here, then Push categories. Day-to-day, pick the category in the tree on the left and edit its products above.</p>
+      <div id="categoryGridHost"></div>
+    </div>
+  </section>
+  <section id="tab-options" hidden><div class="view-head"><div><h2>Product Options &amp; Values</h2><p class="muted">Options, their values, and per-product attributes.</p></div></div></section>
+  <section id="tab-producttypes" hidden></section>
+  <section id="tab-media" hidden><div class="view-head"><div><h2>Media</h2><p class="muted">Product pictures with auto-resize upload.</p></div></div></section>
+  <section id="tab-salemaker" hidden></section>
+  <section id="tab-manufacturers" hidden>
+    <div class="view-head">
+      <div><h2>Product Manufacturers</h2>
+      <p class="muted">Manufacturers only — names, logos, URLs and how many products each one has.</p></div>
+    </div>
+  </section>
+  <section id="tab-featured" hidden><div class="view-head"><div><h2>Featured Products</h2><p class="muted">Products featured on the store home page.</p></div></div></section>
+  <section id="tab-specials" hidden><div class="view-head"><div><h2>Special Products</h2><p class="muted">Sale prices with expiry dates.</p></div></div></section>
+  <section id="tab-customers" hidden><div class="view-head"><div><h2>Customers</h2><p class="muted">Add and edit customers. No passwords are ever pulled.</p></div></div><div id="customerAddHost"></div></section>
+  <section id="tab-orders" hidden><div class="view-head"><div><h2>Orders</h2><p class="muted">Create, edit, delete, email, print and ship orders.</p></div></div><div id="orderToolsHost"></div></section>
+  <section id="tab-coupons" hidden><div class="view-head"><div><h2>Discount Coupons</h2><p class="muted">Coupon codes, amounts and restrictions.</p></div></div></section>
+  <section id="tab-emailtemplates" hidden></section>
+  <section id="tab-importexport" hidden></section>
+  <section id="tab-storelanguage" hidden></section>
+  <section id="tab-shipping" hidden><div class="view-head"><div><h2>Shipping</h2><p class="muted">Shipping, payment and order-total module settings, zones and tax rates.</p></div></div></section>
+  <section id="tab-reports" hidden></section>
+  <section id="tab-additionalreports" hidden></section>
+  <section id="tab-customreports" hidden></section>
+  <section id="tab-reportsovertime" hidden></section>
+  <section id="tab-backup" hidden></section>
+  <section id="tab-autobackup" hidden></section>
+  <section id="tab-diagnostics" hidden></section>
+  <section id="tab-compatibility" hidden></section>
+  <section id="tab-pendingdata" hidden></section>
+  <section id="tab-raweditor" hidden></section>
+  <section id="tab-customsql" hidden></section>
+  <section id="tab-outgoingemail" hidden></section>
+  <section id="tab-ftpqueue" hidden></section>
+  <section id="tab-programlog" hidden></section>
+  <section id="tab-importlog" hidden></section>
+  <section id="tab-sqllog" hidden></section>
+  <section id="tab-scheduledtasks" hidden></section>
+  <section id="tab-windowsscheduler" hidden></section>
+  <section id="tab-activescheduled" hidden></section>
+  <section id="tab-autoimport" hidden></section>
+  <section id="tab-ebay" hidden></section>
+  <section id="tab-quickbooks" hidden></section>
+  <section id="tab-books" hidden></section>
+  <section id="tab-plugins" hidden></section>
+  <section id="tab-locations" hidden></section>
+  <section id="tab-currencies" hidden></section>
+  <section id="tab-configuration" hidden><div class="view-head"><div><h2>Store Configuration Advanced</h2><p class="muted">Every store setting, grouped like Zen Cart admin → Configuration. Sensitive values are masked.</p></div></div></section>
+  <section id="tab-users" hidden></section>
+  <section id="tab-theme" hidden></section>
+  <section id="tab-quickswitch" hidden></section>
+  <section id="tab-connwizard" hidden></section>
+  <section id="tab-preferences" hidden></section>
+  <section id="tab-applanguage" hidden></section>
+  <section id="tab-help" hidden></section>
+  </main>
+  <aside id="inspector">
+    <div class="insp-head"><strong>Product inspector</strong><span id="inspId" class="muted"></span></div>
+    <div id="inspBody"><p class="muted">Select a product row to inspect and edit it here.</p></div>
+  </aside>
+</div>
+<footer id="statusbar">
+  <span id="sbStore">Not connected</span>
+  <span id="sbCounts"></span>
+  <span id="sbPending"></span>
+  <span id="status">Not connected. Install the companion plugin in Zen Cart, generate a token under Tools → zenX Store Manager, then Connect / Pull — or try Demo to click through every view.</span>
+</footer>
+
+
+<dialog id="licenseDialog"><div class="lic-body">
+  <h2>zenX Store Manager license</h2>
+  <div class="lic-status" id="licStatus">Pro — fully unlocked</div>
+  <label for="licKey"><strong>License key (optional)</strong></label>
+  <textarea id="licKey" placeholder="ZENX-PRO-…" spellcheck="false"></textarea>
+  <div class="lic-actions">
+    <button id="licActivate" class="primary">Save license key (optional)</button>
+    <button id="licRemove" class="danger">Remove license</button>
+    <button id="licClose">Close</button>
+  </div>
+  <p class="hint" id="licBuyNote">zenX Store Manager is fully unlocked for everyone — no trial, no popup, no limits. A license key is optional; existing keys still verify and show your name. One key can be used on your multiple computers.</p>
+  <strong>Everything is included — fully unlocked</strong>
+  <ul>
+    <li>Manufacturers, Options, Featured, Specials, Coupons, SaleMaker, Product Types, Email Templates, Store Language, Shipping, Store Configuration Advanced</li>
+    <li>Users &amp; Permissions, Locations &amp; Taxes, Currencies, backup restore, automated backup, Raw Table Editor, Custom SQL</li>
+    <li>Scheduled tasks, automated product import, eBay listing export, QuickBooks export (hidden when Zen Books is installed), zenX Books</li>
+    <li>Drag-and-drop category moves and product assignment, auto-resize on upload, multiple store profiles</li>
+    <li>Unlimited push / bulk edit / import / export, full reports (additional, custom, over time) and plugin list</li>
+  </ul>
+</div></dialog>
+<dialog id="printDialog"><div class="lic-body">
+  <div class="toolbar"><strong id="printTitle">Print</strong>
+    <button id="printNow" class="primary">Print…</button>
+    <button id="printClose">Close</button></div>
+  <iframe id="printFrame" sandbox="allow-modals allow-same-origin" title="Printable document"></iframe>
+</div></dialog>
+<script src="csv.js"></script><script src="formats.js"></script><script src="helpers.js"></script><script src="license.js"></script><script src="demo.js"></script><script src="views32.js"></script><script src="app.js"></script>
+</body></html>
