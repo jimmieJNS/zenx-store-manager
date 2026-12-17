@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('zenx', {
   saveFile: opts => ipcRenderer.invoke('file:save', opts),
   openFile: () => ipcRenderer.invoke('file:open'),
   openImage: () => ipcRenderer.invoke('file:openImage'),
+  openImages: () => ipcRenderer.invoke('file:openImages'),
   licenseVerify: key => ipcRenderer.invoke('license:verify', key),
   licenseLoad: () => ipcRenderer.invoke('license:load'),
   licenseSave: patch => ipcRenderer.invoke('license:save', patch),

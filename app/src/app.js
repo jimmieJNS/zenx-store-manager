@@ -521,7 +521,7 @@ function buildTabs() {
     key: 'media', title: 'Media', dataset: 'media', rows: () => state.media,
     cols: [C.img, C.id, { k: 'model', label: 'Model' }, { k: 'name', label: 'Name', cls: 'name' },
       { k: 'manufacturer', label: 'Manufacturer' }, C.image, C.status],
-    hint: 'Product pictures. Edit an image path and Push media, upload a picture to the ticked product, or set one path on many ticked products at once.',
+    hint: 'Main product pictures. Edit an image path and Push media, upload a picture to the ticked product, or set one path on many ticked products at once. Additional (gallery) images live in the product inspector under Categories & Products.',
     extraToolbar: el => {
       el.appendChild(addButton('⬆ Upload image to ticked product…', async () => {
         const sel = selectedRows(grids.media);
@@ -1660,6 +1660,138 @@ async function uploadImageToProduct(row, prefix) {
   status(`Uploaded ${proc.filename} → images/${product.image} for ${product.model || product.name} — ${imageSizeNote(proc)}.${gifNote}${serverNote}`);
 }
 
+
+// ---------- additional images gallery (inspector) ----------
+// Filename-matching gallery beside the main picture (basename_01, _02…).
+// Uploads/deletes hit the store immediately, like the main picture upload.
+let addImgs = { productId: null, items: null, loading: false, error: '' };
+const demoAddImgs = new Map(); // productId -> [{filename,path,url,size,_preview}]
+
+function demoAdditionalImages(p) {
+  if (!demoAddImgs.has(String(p.id))) {
+    const base = String(p.image || 'demo.jpg').replace(/\.[^.]+$/, '');
+    const ext = (String(p.image || 'demo.jpg').match(/\.([^.]+)$/) || [])[1] || 'jpg';
+    demoAddImgs.set(String(p.id), [1, 2].map(n => ({
+      filename: `${base}_0${n}.${ext}`, path: `${base}_0${n}.${ext}`,
+      url: '', size: 0, _preview: '' })));
+  }
+  return demoAddImgs.get(String(p.id));
+}
+
+function additionalImagesHtml(p) {
+  const head = '<div class="addimgs"><h4>Additional images</h4>';
+  if (!p.image)
+    return head + '<p class="muted">Upload a main picture first — additional images sit beside it.</p></div>';
+  if (String(addImgs.productId) !== String(p.id) || addImgs.loading)
+    return head + '<p class="muted">Loading gallery…</p></div>';
+  if (addImgs.error)
+    return head + `<p class="muted">${esc(addImgs.error)}</p>
+      <button id="addImgRetry">Retry</button></div>`;
+  const items = addImgs.items || [];
+  const tiles = items.map(it => {
+    const src = it._preview || thumbUrl(it.path);
+    return `<div class="addimg-tile">
+      ${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : '<div class="thumb-empty" style="height:64px">demo</div>'}
+      <div class="addimg-name">${esc(it.filename)}${it.size ? ` · ${Math.max(1, Math.round(it.size / 1024))} KB` : ''}</div>
+      <button data-addimg-del="${esc(it.filename)}" title="Delete this additional image">🗑</button>
+    </div>`;
+  }).join('');
+  return head
+    + (items.length ? `<div class="addimg-grid">${tiles}</div>`
+                    : '<p class="muted">No additional images yet.</p>')
+    + `<button id="addImgUpload" style="width:100%;margin-top:6px">⬆ Add additional images…</button>
+       <p class="hint">Saved beside the main picture as _01, _02… and shown in the
+       store gallery right away. Same picture type as the main image.</p></div>`;
+}
+
+async function loadAdditionalImages(p, force) {
+  if (!force && String(addImgs.productId) === String(p.id)
+      && (addImgs.items || addImgs.loading)) return;
+  addImgs = { productId: p.id, items: null, loading: true, error: '' };
+  try {
+    if (state.demo) {
+      addImgs.items = demoAdditionalImages(p);
+    } else {
+      const r = await api('additional_images', { query: { id: p.id } });
+      if (String(addImgs.productId) !== String(p.id)) return;
+      addImgs.items = r.items || [];
+    }
+    addImgs.loading = false;
+  } catch (e) {
+    addImgs.loading = false;
+    addImgs.error = /unknown action/i.test(e.message)
+      ? 'This store\'s plugin is older — update the zenX Store Manager plugin for additional images.'
+      : 'Could not load additional images: ' + e.message;
+  }
+  if (String(state.selectedProductId) === String(p.id)) renderInspector();
+}
+
+async function uploadAdditionalImages(p) {
+  const files = await window.zenx.openImages();
+  if (!files || !files.length) return;
+  const opts = readResizeOpts('insp');
+  const mainExt = (String(p.image || '').match(/\.([^.]+)$/) || [])[1]?.toLowerCase() || 'jpg';
+  let done = 0;
+  for (const f of files) {
+    // Additional images must match the main picture's type to be picked up
+    // by filename-matching — convert when needed.
+    const srcExt = (f.name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase() || '';
+    const norm = e => e === 'jpeg' ? 'jpg' : e;
+    const o = norm(srcExt) !== norm(mainExt)
+      ? { ...opts, format: mainExt === 'jpg' ? 'jpeg' : mainExt } : opts;
+    const proc = await processImage(f, o);
+    if (state.demo) {
+      const items = demoAdditionalImages(p);
+      const base = String(p.image).replace(/\.[^.]+$/, '');
+      let n = 1;
+      while (items.some(it => it.filename === `${base}_${String(n).padStart(2, '0')}.${mainExt}`)) n++;
+      const name = `${base}_${String(n).padStart(2, '0')}.${mainExt}`;
+      items.push({ filename: name, path: name, url: '', size: kbOfBase64(proc.contentBase64) * 1024,
+        _preview: proc.dataUrl });
+      done++;
+      continue;
+    }
+    status(`Uploading additional image ${done + 1} of ${files.length}: ${f.name}…`);
+    const r = await api('additional_image_upload', { method: 'POST',
+      body: { id: p.id, filename: proc.filename, content_base64: proc.contentBase64 } });
+    addImgs.items = r.items || addImgs.items;
+    done++;
+  }
+  if (state.demo) addImgs.items = demoAdditionalImages(p);
+  renderInspector();
+  status(state.demo
+    ? `Demo: ${done} additional image(s) attached locally to ${p.model || p.name}. Connect a store to upload for real.`
+    : `${done} additional image(s) uploaded for ${p.model || p.name} — live in the store gallery.`);
+}
+
+async function deleteAdditionalImage(p, filename) {
+  if (!confirm(`Delete additional image “${filename}”${state.demo ? ' from demo data' : ' from the store'}? This cannot be undone.`)) return;
+  if (state.demo) {
+    const items = demoAdditionalImages(p);
+    const i = items.findIndex(it => it.filename === filename);
+    if (i >= 0) items.splice(i, 1);
+    addImgs.items = items;
+  } else {
+    const r = await api('additional_image_delete', { method: 'POST',
+      body: { id: p.id, filename } });
+    addImgs.items = r.items || [];
+  }
+  renderInspector();
+  status(`Deleted additional image ${filename}${state.demo ? ' (demo)' : ''}.`);
+}
+
+function wireAdditionalImages(p) {
+  loadAdditionalImages(p);
+  const up = $('#addImgUpload');
+  if (up) up.onclick = () =>
+    uploadAdditionalImages(p).catch(e => status('Additional image upload failed: ' + e.message));
+  const retry = $('#addImgRetry');
+  if (retry) retry.onclick = () => loadAdditionalImages(p, true);
+  document.querySelectorAll('[data-addimg-del]').forEach(b => b.onclick = () =>
+    deleteAdditionalImage(p, b.dataset.addimgDel)
+      .catch(e => status('Delete failed: ' + e.message)));
+}
+
 function selectedProduct() {
   return state.products.find(p => String(p.id) === String(state.selectedProductId)) || null;
 }
@@ -1701,6 +1833,7 @@ function renderInspector() {
     <div class="insp-field">Image path <span class="muted">${esc(p.image || '—')}</span></div>
     <button id="inspUpload" class="primary" style="width:100%">⬆ Upload picture…</button>
     ${resizeControlsHtml('insp')}
+    ${additionalImagesHtml(p)}
     <p class="hint">Edits here sync to the grid and stay pending until Push products.</p>
     ${allFieldsHtml(p)}`;
   body.querySelectorAll('[data-insp]').forEach(inp => inp.addEventListener('change', () => {
@@ -1721,6 +1854,7 @@ function renderInspector() {
   if (addBtn) addBtn.onclick = () => assignProductToCategory(p.id, $('#inspCatAdd').value);
   $('#inspUpload').onclick = () =>
     uploadImageToProduct(p, 'insp').catch(e => status('Upload failed: ' + e.message));
+  wireAdditionalImages(p);
   wireAllFields(p);
 }
 // ---------- all product database fields (v3.1.0) ----------

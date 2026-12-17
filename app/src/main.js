@@ -169,6 +169,17 @@ ipcMain.handle('file:openImage', async () => {
   return { name: path.basename(r.filePaths[0]), contentBase64: buf.toString('base64'), size: buf.length };
 });
 
+ipcMain.handle('file:openImages', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }] });
+  if (r.canceled) return null;
+  return r.filePaths.map(fp => {
+    const buf = fs.readFileSync(fp);
+    if (buf.length > 25 * 1024 * 1024) throw new Error(path.basename(fp) + ' is over 25 MB — please shrink it first.');
+    return { name: path.basename(fp), contentBase64: buf.toString('base64'), size: buf.length };
+  });
+});
+
 // ---------- licensing (optional key; app is fully unlocked) ----------
 // Ed25519 public key for ZENX-PRO- license keys. The matching private key is
 // held by JNS and never ships in the app.

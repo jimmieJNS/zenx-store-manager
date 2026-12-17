@@ -283,3 +283,14 @@ body[data-theme="dark"] .muted,body[data-theme="dark"] .hint{color:#93a5ba}
 body[data-theme="dark"] .tnode.selected{background:#2d3d50;color:#fff}
 body[data-theme="dark"] #ribbonMenu{background:#1d2632;border-color:#3a4a5e}
 body[data-theme="dark"] #ribbonMenu button:hover{background:#2d3d50}
+
+/* ---- additional images gallery (inspector) ---- */
+.addimgs{margin:10px 0}
+.addimgs h4{margin:0 0 6px;color:#17365d;font-size:13px}
+.addimg-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.addimg-tile{position:relative;border:1px solid #d4deea;border-radius:8px;background:#fff;overflow:hidden}
+.addimg-tile img{width:100%;height:64px;object-fit:contain;display:block}
+.addimg-tile .addimg-name{font-size:10px;color:#52657c;padding:2px 4px;word-break:break-all}
+.addimg-tile button{position:absolute;top:2px;right:2px;border:none;background:rgba(255,255,255,.9);border-radius:6px;padding:1px 5px;cursor:pointer}
+body[data-theme="dark"] .addimg-tile{background:#1b2534;border-color:#33465e}
+body[data-theme="dark"] .addimgs h4{color:#9fc3e8}

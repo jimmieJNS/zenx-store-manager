@@ -40,7 +40,8 @@ class JnsStoreManager
             'admin_users', 'admin_user_save', 'admin_user_delete',
             'admin_profiles', 'admin_profile_save', 'admin_profile_delete',
             'admin_profile_pages', 'admin_profile_pages_save',
-            'product_search', 'xsell'];
+            'product_search', 'xsell', 'additional_images',
+            'additional_image_upload', 'additional_image_delete'];
     }
 
     /** Sensitive config keys are masked on read and rejected on write. */
@@ -2786,6 +2787,165 @@ class JnsStoreManager
         }
         $this->log('upload_media', $name . ($productId > 0 ? " -> product $productId" : ''));
         return ['ok' => true, 'path' => $name] + $resizeInfo;
+    }
+
+
+    // ------------------------------------------------------------------
+    // Additional images (filename-matching: basename_NN.ext beside main)
+    // ------------------------------------------------------------------
+
+    /** Main-image components for a product, or error array. */
+    private function productImageParts(int $productId): array
+    {
+        global $db;
+        if ($productId <= 0) return ['ok' => false, 'error' => 'Missing product id'];
+        $r = $db->Execute("SELECT products_image, products_model FROM " . TABLE_PRODUCTS
+            . " WHERE products_id=$productId LIMIT 1");
+        if ($r->EOF) return ['ok' => false, 'error' => "Product $productId not found"];
+        $image = trim(str_replace('\\', '/', (string)$r->fields['products_image']), '/');
+        if ($image === '') {
+            return ['ok' => false, 'error' => 'This product has no main picture yet — upload one first, then additional images can sit beside it.'];
+        }
+        $info = pathinfo($image);
+        $ext = strtolower((string)($info['extension'] ?? ''));
+        if ($ext === '' || ($info['filename'] ?? '') === '') {
+            return ['ok' => false, 'error' => "Main picture '$image' has no usable filename/extension"];
+        }
+        $dir = ($info['dirname'] ?? '.') === '.' ? '' : trim($info['dirname'], '/') . '/';
+        if (str_contains($dir, '..')) return ['ok' => false, 'error' => 'Invalid image path'];
+        return ['ok' => true, 'id' => $productId,
+            'model' => (string)$r->fields['products_model'],
+            'image' => $image, 'dir' => $dir,
+            'base' => $info['filename'], 'ext' => $ext];
+    }
+
+    /** Additional-image filenames (basename only) matching Zen Cart strict
+     *  filename-matching: same folder, base_ prefix, same extension,
+     *  excluding the main image and _MED/_LRG size variants. */
+    private function scanAdditionalImages(array $parts): array
+    {
+        $absDir = rtrim(DIR_FS_CATALOG, '/\\') . '/images/' . $parts['dir'];
+        $med = defined('IMAGE_SUFFIX_MEDIUM') ? IMAGE_SUFFIX_MEDIUM : '_MED';
+        $lrg = defined('IMAGE_SUFFIX_LARGE') ? IMAGE_SUFFIX_LARGE : '_LRG';
+        $out = [];
+        if (!is_dir($absDir)) return $out;
+        foreach (scandir($absDir) ?: [] as $file) {
+            if ($file === '.' || $file === '..' || is_dir($absDir . $file)) continue;
+            if (strcasecmp($file, basename($parts['image'])) === 0) continue;
+            if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== $parts['ext']) continue;
+            $stem = pathinfo($file, PATHINFO_FILENAME);
+            if (stripos($stem, $parts['base'] . '_') !== 0) continue;
+            $suffix = substr($stem, strlen($parts['base']) + 1);
+            if ($suffix === '' || strcasecmp('_' . $suffix, $med) === 0
+                || strcasecmp('_' . $suffix, $lrg) === 0) continue;
+            $out[] = $file;
+        }
+        sort($out, SORT_NATURAL | SORT_FLAG_CASE);
+        return $out;
+    }
+
+    private function additionalImageItem(array $parts, string $file): array
+    {
+        $rel = $parts['dir'] . $file;
+        $abs = rtrim(DIR_FS_CATALOG, '/\\') . '/images/' . $rel;
+        return ['filename' => $file, 'path' => $rel,
+            'url' => 'images/' . $rel,
+            'size' => is_file($abs) ? (int)filesize($abs) : 0];
+    }
+
+    public function additionalImages(int $productId): array
+    {
+        $parts = $this->productImageParts($productId);
+        if (!$parts['ok']) return $parts;
+        $items = array_map(fn($f) => $this->additionalImageItem($parts, $f),
+            $this->scanAdditionalImages($parts));
+        return ['ok' => true, 'id' => $productId, 'model' => $parts['model'],
+            'image' => $parts['image'], 'items' => $items];
+    }
+
+    /** Delete Image Handler (bmz_cache) thumbnails for one image path. */
+    private function clearBmzCacheFor(string $relImage): void
+    {
+        $root = rtrim(DIR_FS_CATALOG, '/\\') . '/bmz_cache/';
+        if (!is_dir($root)) return;
+        // Cached name: path with / -> -, lowercased, dot before ext removed,
+        // then .image.<W>x<H>.<ext> — e.g. powernail_images-foo_01jpg.image.125x125.jpg
+        $cached = strtolower(str_replace('/', '-', trim($relImage, '/')));
+        $cached = preg_replace('/\.([a-z0-9]+)$/', '$1', $cached);
+        $letter = substr($cached, 0, 1);
+        foreach (glob($root . $letter . '/' . $cached . '.image.*') ?: [] as $f) {
+            if (is_file($f)) @unlink($f);
+        }
+    }
+
+    public function uploadAdditionalImage(array $body): array
+    {
+        $productId = (int)($body['id'] ?? $body['product_id'] ?? 0);
+        $parts = $this->productImageParts($productId);
+        if (!$parts['ok']) return $parts;
+        $data = base64_decode((string)($body['content_base64'] ?? $body['data'] ?? ''), true);
+        if ($data === false || $data === '') {
+            return ['ok' => false, 'error' => 'Missing or invalid content_base64'];
+        }
+        if (strlen($data) > self::MAX_UPLOAD_BYTES) {
+            return ['ok' => false, 'error' => 'File exceeds the 8 MB upload limit'];
+        }
+        if (@getimagesizefromstring($data) === false) {
+            return ['ok' => false, 'error' => 'Uploaded file is not a readable image'];
+        }
+        // Additional images must share the main image's extension to be
+        // picked up by filename-matching. The app converts on resize; if
+        // the bytes are another format, say so instead of storing a dud.
+        $srcName = basename(str_replace('\\', '/', (string)($body['filename'] ?? '')));
+        $srcExt = strtolower(pathinfo($srcName, PATHINFO_EXTENSION));
+        if ($srcExt === 'jpeg') $srcExt = 'jpg';
+        $mainExt = $parts['ext'] === 'jpeg' ? 'jpg' : $parts['ext'];
+        if ($srcExt !== '' && $srcExt !== $mainExt) {
+            return ['ok' => false, 'error' => "Additional images must match the main picture type (.$mainExt) — this file is .$srcExt. Turn on auto-resize format conversion or convert it first."];
+        }
+        $absDir = rtrim(DIR_FS_CATALOG, '/\\') . '/images/' . $parts['dir'];
+        if (!is_dir($absDir) && !@mkdir($absDir, 0755, true)) {
+            return ['ok' => false, 'error' => 'Image folder does not exist and could not be created'];
+        }
+        // Next free _NN suffix; never overwrite.
+        $used = [];
+        foreach ($this->scanAdditionalImages($parts) as $f) {
+            if (preg_match('/_(\d+)\.[^.]+$/', $f, $m)) $used[(int)$m[1]] = true;
+        }
+        $n = 1;
+        while (isset($used[$n])
+            || file_exists($absDir . $parts['base'] . '_' . sprintf('%02d', $n) . '.' . $parts['ext'])) $n++;
+        $name = $parts['base'] . '_' . sprintf('%02d', $n) . '.' . $parts['ext'];
+        if (@file_put_contents($absDir . $name, $data, LOCK_EX) === false) {
+            return ['ok' => false, 'error' => 'Could not write the image file (check folder permissions)'];
+        }
+        @chmod($absDir . $name, 0644);
+        $this->clearBmzCacheFor($parts['dir'] . $name);
+        $this->clearDbCache();
+        $this->log('additional_image_upload', $parts['dir'] . $name . " -> product $productId");
+        return ['ok' => true, 'item' => $this->additionalImageItem($parts, $name)]
+            + $this->additionalImages($productId);
+    }
+
+    public function deleteAdditionalImage(array $body): array
+    {
+        $productId = (int)($body['id'] ?? $body['product_id'] ?? 0);
+        $parts = $this->productImageParts($productId);
+        if (!$parts['ok']) return $parts;
+        $file = basename(str_replace('\\', '/', (string)($body['filename'] ?? '')));
+        // Must be one of this product's scanned additional images — this
+        // blocks deleting the main image or any other product's files.
+        if ($file === '' || !in_array($file, $this->scanAdditionalImages($parts), true)) {
+            return ['ok' => false, 'error' => "'$file' is not an additional image of this product"];
+        }
+        $abs = rtrim(DIR_FS_CATALOG, '/\\') . '/images/' . $parts['dir'] . $file;
+        if (!@unlink($abs)) {
+            return ['ok' => false, 'error' => 'Could not delete the image file (check folder permissions)'];
+        }
+        $this->clearBmzCacheFor($parts['dir'] . $file);
+        $this->clearDbCache();
+        $this->log('additional_image_delete', $parts['dir'] . $file . " (product $productId)");
+        return ['ok' => true, 'deleted' => $file] + $this->additionalImages($productId);
     }
 
     // ------------------------------------------------------------------

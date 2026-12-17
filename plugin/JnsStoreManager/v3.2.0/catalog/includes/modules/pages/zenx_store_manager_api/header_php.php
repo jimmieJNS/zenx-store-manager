@@ -157,6 +157,15 @@ try {
             $body = $zenxSmBody();
             $result = $zenxSm->uploadMedia($body);
             $zenxSmSend($result, $result['ok'] ? 200 : 400);
+        case 'additional_images':
+            $result = $zenxSm->additionalImages((int)($_GET['id'] ?? 0));
+            $zenxSmSend($result, $result['ok'] ? 200 : 400);
+        case 'additional_image_upload':
+            $result = $zenxSm->uploadAdditionalImage($zenxSmBody());
+            $zenxSmSend($result, $result['ok'] ? 200 : 400);
+        case 'additional_image_delete':
+            $result = $zenxSm->deleteAdditionalImage($zenxSmBody());
+            $zenxSmSend($result, $result['ok'] ? 200 : 400);
         // ---- v3.2.0 actions ----
         case 'email_templates':
             $zenxSmSend($zenxSm->emailTemplates());
