@@ -185,11 +185,42 @@ const isSensitiveKey = k => /password|passwd|secret|token|api[_-]?key|private[_-
 // ---------- local prefs / favorites / queues ----------
 const lsGet = (k, dflt) => { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? dflt : v; } catch { return dflt; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-const PREF_DEFAULTS = { pageSize: 500, confirmPush: true, adminPath: 'admin', appLanguage: 'en',
+const PREF_DEFAULTS = { pageSize: 500, confirmPush: true, adminPath: '', adminPaths: {}, appLanguage: 'en',
   theme: 'zenx-navy', resizeEnabled: true, resizeMaxW: 1200, resizeMaxH: 1200, resizeQuality: 85, resizeFormat: 'keep' };
 const prefs = () => ({ ...PREF_DEFAULTS, ...lsGet('zenx-prefs-v1', {}) });
 const savePrefs = patch => lsSet('zenx-prefs-v1', { ...prefs(), ...patch });
 const prefConfirmPush = () => prefs().confirmPush !== false;
+// Admin folder differs per store (many rename /admin). Remember it per
+// store URL; never assume 'admin' — ask once, then remember.
+function normalizeAdminPath(input, storeUrl) {
+  let s = String(input || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    s = u.pathname;
+    const basePath = storeUrl ? new URL(storeUrl).pathname.replace(/\/+$/, '') : '';
+    if (basePath && s.startsWith(basePath + '/')) s = s.slice(basePath.length);
+  } catch { /* plain folder name or path */ }
+  s = s.replace(/^\/+|\/+$/g, '').replace(/\/index\.php$/i, '').replace(/^index\.php$/i, '');
+  return s;
+}
+const adminPathKey = storeUrl => String(storeUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+function savedAdminPath(storeUrl) {
+  const p = prefs();
+  const byStore = (p.adminPaths && typeof p.adminPaths === 'object') ? p.adminPaths : {};
+  const hit = byStore[adminPathKey(storeUrl)];
+  if (hit) return hit;
+  // Legacy single preference counts only when it isn't the old assumed
+  // default — 'admin' was never confirmed by the user.
+  const legacy = normalizeAdminPath(p.adminPath, storeUrl);
+  return legacy && legacy !== 'admin' ? legacy : '';
+}
+function rememberAdminPath(storeUrl, path) {
+  const p = prefs();
+  const byStore = { ...((p.adminPaths && typeof p.adminPaths === 'object') ? p.adminPaths : {}) };
+  byStore[adminPathKey(storeUrl)] = path;
+  savePrefs({ adminPaths: byStore, adminPath: path });
+}
 const getFavorites = () => lsGet('zenx-favorites-v1', []).filter(id => VIEW_DEFS[id]);
 const setFavorites = list => lsSet('zenx-favorites-v1', list);
 function recordFtpQueue(entry) {
@@ -479,7 +510,20 @@ function clearAllChanges() {
 function openStoreLink(admin) {
   const base = $('#storeUrl').value.trim().replace(/\/+$/, '');
   if (!base) return status('Enter your store URL at the top first, then use Links.');
-  const url = admin ? base + '/' + String(prefs().adminPath || 'admin').replace(/^\/+|\/+$/g, '') + '/' : base + '/';
+  let path = '';
+  if (admin) {
+    path = savedAdminPath(base);
+    if (!path) {
+      const answer = prompt('What is the admin folder for this store?\n' +
+        'Type the folder name (e.g. admin) or paste your full admin URL. ' +
+        'It is remembered for this store — change it anytime in Settings → Preferences.', '');
+      if (answer === null) return status('Open Admin cancelled — no admin folder set for this store yet.');
+      path = normalizeAdminPath(answer, base);
+      if (!path) return status('No admin folder entered. Set it in Settings → Preferences, then try Open Admin again.');
+      rememberAdminPath(base, path);
+    }
+  }
+  const url = admin ? base + '/' + path + '/' : base + '/';
   if (window.zenx.openExternal) window.zenx.openExternal(url).catch(e => status('Could not open browser: ' + e.message));
   else window.open(url, '_blank');
   status(`Opening ${admin ? 'store admin' : 'store'}: ${url}`);
@@ -2229,7 +2273,7 @@ async function renderQuickSwitch() {
     const list = profiles.filter(p => p.name !== name);
     if (!unlocked() && list.length >= 1)
       return upgradeMsg('More than 1 store profile');
-    list.push({ name, storeUrl, token });
+    list.push({ name, storeUrl, token, adminPath: savedAdminPath(storeUrl) });
     const r = await saveProfiles(list);
     renderQuickSwitch();
     status(`Profile “${name}” saved${r.encrypted ? ' (token encrypted)' : ' (local storage — no keychain available)'}.`);
@@ -2240,6 +2284,7 @@ async function renderQuickSwitch() {
     if (totalPending() && !confirm(`You have ${totalPending()} pending change(s) for the current store. Switching stores will discard them when the new store pulls. Continue?`)) return;
     $('#storeUrl').value = p.storeUrl;
     $('#token').value = p.token || '';
+    if (p.adminPath) rememberAdminPath(p.storeUrl, normalizeAdminPath(p.adminPath, p.storeUrl));
     status(`Switching to “${p.name}” (${p.storeUrl})…`);
     try { await pullAll(); } catch (e) { status('Connect failed: ' + e.message); }
   });
@@ -2295,8 +2340,8 @@ function renderPreferences() {
   <div class="addform" style="align-items:start;flex-direction:column">
     <label>Product grid page size <input id="pfPageSize" type="number" min="50" max="5000" step="50" value="${esc(p.pageSize)}" style="width:110px"></label>
     <label><input type="checkbox" id="pfConfirm" ${p.confirmPush ? 'checked' : ''}> Ask for confirmation before pushing/posting changes</label>
-    <label>Admin path (Links → Open Admin) <input id="pfAdminPath" value="${esc(p.adminPath)}" style="width:220px">
-      <span class="hint">The folder your Zen Cart admin lives in, e.g. admin — some stores rename it.</span></label>
+    <label>Admin path (Links → Open Admin) <input id="pfAdminPath" value="${esc(savedAdminPath($('#storeUrl').value.trim()))}" placeholder="e.g. admin" style="width:220px">
+      <span class="hint">The folder your Zen Cart admin lives in for the store at the top of the window — many stores rename it. You can paste the full admin URL. Blank = ask next time you Open Admin.</span></label>
     <label>Auto-resize uploads by default
       <span><input type="checkbox" id="pfResize" ${p.resizeEnabled ? 'checked' : ''}> enabled</span></label>
     <label>Max width <input id="pfResizeW" type="number" value="${esc(p.resizeMaxW)}" style="width:90px">
@@ -2310,13 +2355,20 @@ function renderPreferences() {
     savePrefs({
       pageSize: Math.max(50, parseInt(mount.querySelector('#pfPageSize').value, 10) || 500),
       confirmPush: mount.querySelector('#pfConfirm').checked,
-      adminPath: mount.querySelector('#pfAdminPath').value.trim() || 'admin',
+      adminPath: normalizeAdminPath(mount.querySelector('#pfAdminPath').value, $('#storeUrl').value.trim()),
       resizeEnabled: mount.querySelector('#pfResize').checked,
       resizeMaxW: parseInt(mount.querySelector('#pfResizeW').value, 10) || 1200,
       resizeMaxH: parseInt(mount.querySelector('#pfResizeH').value, 10) || 1200,
       resizeQuality: parseInt(mount.querySelector('#pfResizeQ').value, 10) || 85,
       resizeFormat: mount.querySelector('#pfResizeF').value
     });
+    const storeUrl = $('#storeUrl').value.trim();
+    if (storeUrl && prefs().adminPath) rememberAdminPath(storeUrl, prefs().adminPath);
+    else if (storeUrl) {
+      const byStore = { ...(prefs().adminPaths || {}) };
+      delete byStore[adminPathKey(storeUrl)];
+      savePrefs({ adminPaths: byStore });
+    }
     if (typeof lastResizeOpts !== 'undefined')
       lastResizeOpts = { enabled: prefs().resizeEnabled, maxWidth: prefs().resizeMaxW,
         maxHeight: prefs().resizeMaxH, quality: prefs().resizeQuality, format: prefs().resizeFormat };
@@ -2891,5 +2943,5 @@ function buildViews32() {
 if (typeof module !== 'undefined') {
   module.exports = { RIBBON_TABS, VIEW_DEFS, ALL_VIEW_IDS, toggleFavorite, moveFavorite,
     ordersOverTime, additionalReports, customReport, sqlKind, nextRunFor, taskDue, isSensitiveKey,
-    normalizeMeta, FAQ, diagRows, ebayRows, qbIif, qbCsvRows };
+    normalizeMeta, FAQ, diagRows, ebayRows, qbIif, qbCsvRows, normalizeAdminPath };
 }

@@ -152,4 +152,16 @@ assert.ok(!iif.includes('22801'), 'quote-only orders skipped in IIF');
 assert.strictEqual(V.qbCsvRows('invoices', { orders: [{ id: 1, customer: 'A', date: '2026-12-15', total: 10, payment_method: 'Card' }] }).length, 1);
 assert.strictEqual(V.qbCsvRows('customers', { customers: [{ id: 2, firstname: 'Jo', lastname: 'Lee' }] })[0].Customer, 'Jo Lee');
 
+// Open Admin path: folder name, slashes, full URL, subfolder store.
+assert.strictEqual(V.normalizeAdminPath('Jimmies_Admin', 'https://shop.example.com'), 'Jimmies_Admin');
+assert.strictEqual(V.normalizeAdminPath('/my-admin/', 'https://shop.example.com'), 'my-admin');
+assert.strictEqual(V.normalizeAdminPath('https://shop.example.com/Jimmies_Admin/index.php', 'https://shop.example.com'), 'Jimmies_Admin');
+assert.strictEqual(V.normalizeAdminPath('https://shop.example.com/store/secret-admin/', 'https://shop.example.com/store'), 'secret-admin');
+assert.strictEqual(V.normalizeAdminPath('', 'https://shop.example.com'), '');
+assert.strictEqual(V.normalizeAdminPath('admin', 'https://shop.example.com'), 'admin');
+// Demo option values carry their option name.
+const demo = Demo.demoData();
+assert.ok(demo.option_values.every(v => v.option_name), 'demo values have option names');
+assert.strictEqual(demo.option_values.filter(v => v.name === '- Please Choose -').length, 2);
+
 console.log('views32 tests passed (ribbon, favorites, reports, SQL guard, demo coverage, FAQ)');

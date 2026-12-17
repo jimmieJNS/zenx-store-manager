@@ -492,12 +492,13 @@ function buildTabs() {
   });
   buildGrid(optPanes.values, {
     key: 'option_values', rowDelete: true, deleteLabel: 'option value', title: 'Option values', dataset: 'option_values', rows: () => state.option_values,
-    cols: [C.id, C.name, C.sort],
-    hint: 'The choices shoppers pick (Honey Pecan, 12x24…).',
+    cols: [C.id, { k: 'option_name', label: 'Option Name', cls: 'wide' },
+      { k: 'name', label: 'Value Name', editable: true, cls: 'name' }, C.sort],
+    hint: 'The choices shoppers pick (Honey Pecan, 12x24…), with the option each value belongs to. Blank Option Name = not linked to any option yet. Search matches option name too.',
     extraToolbar: el => {
       el.appendChild(addButton('＋ Add value', async () => {
         const name = prompt('New option value (e.g. Honey Pecan):'); if (!name) return;
-        await createItem('option_values', { name }, { name, sort_order: 0 }, 'option value “' + name + '”');
+        await createItem('option_values', { name }, { name, option_name: '', sort_order: 0 }, 'option value “' + name + '”');
       }));
       el.appendChild(addButton('Delete selected', () => deleteSelected(grids.option_values, 'option_values', 'option value'), 'danger'));
     }

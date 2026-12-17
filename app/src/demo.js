@@ -40,9 +40,14 @@
         { id: 3, name: 'Finish', sort_order: 3, type: 0 }
       ],
       option_values: [
-        { id: 1, name: 'Honey Pecan', sort_order: 1 }, { id: 2, name: 'Summer Pearl', sort_order: 2 },
-        { id: 3, name: 'White Shaker', sort_order: 3 }, { id: 4, name: 'Storm Grey', sort_order: 4 },
-        { id: 5, name: '12x24', sort_order: 5 }, { id: 6, name: 'Matte', sort_order: 6 }
+        { id: 1, name: 'Honey Pecan', option_id: 1, option_count: 1, option_name: 'Color', sort_order: 1 },
+        { id: 2, name: 'Summer Pearl', option_id: 1, option_count: 1, option_name: 'Color', sort_order: 2 },
+        { id: 3, name: 'White Shaker', option_id: 3, option_count: 1, option_name: 'Finish', sort_order: 3 },
+        { id: 4, name: 'Storm Grey', option_id: 3, option_count: 1, option_name: 'Finish', sort_order: 4 },
+        { id: 5, name: '12x24', option_id: 2, option_count: 1, option_name: 'Size', sort_order: 5 },
+        { id: 6, name: 'Matte', option_id: 3, option_count: 1, option_name: 'Finish', sort_order: 6 },
+        { id: 7, name: '- Please Choose -', option_id: 1, option_count: 1, option_name: 'Color', sort_order: 0 },
+        { id: 8, name: '- Please Choose -', option_id: 2, option_count: 1, option_name: 'Size', sort_order: 0 }
       ],
       attributes: [
         { id: 1, products_id: 104, model: 'DENRCU1', option: 'Color', value: 'Honey Pecan', price: '0.00', prefix: '+', weight: '0', weight_prefix: '+', sort_order: 1 },

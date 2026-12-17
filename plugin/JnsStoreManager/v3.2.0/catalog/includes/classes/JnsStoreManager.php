@@ -463,14 +463,47 @@ class JnsStoreManager
         global $db;
         $vals = $this->tbl('TABLE_PRODUCTS_OPTIONS_VALUES', 'products_options_values');
         if (!$this->tableExists($vals)) return [];
-        $r = $db->Execute("SELECT products_options_values_id AS id,
-                products_options_values_name AS name,
-                products_options_values_sort_order AS sort_order
-            FROM $vals WHERE language_id=" . $this->languageId() . "
-            ORDER BY products_options_values_sort_order, products_options_values_name");
+        $lang = $this->languageId();
+        // A value can be linked to several options (or none); join the
+        // link table so the grid can show which option(s) each value
+        // belongs to — "- Please Choose -" alone says nothing.
+        $link = $this->tbl('TABLE_PRODUCTS_OPTIONS_VALUES_TO_PRODUCTS_OPTIONS',
+            'products_options_values_to_products_options');
+        $opts = $this->tbl('TABLE_PRODUCTS_OPTIONS', 'products_options');
+        if ($this->tableExists($link) && $this->tableExists($opts)) {
+            $r = $db->Execute("SELECT v.products_options_values_id AS id,
+                    v.products_options_values_name AS name,
+                    v.products_options_values_sort_order AS sort_order,
+                    MIN(o.products_options_id) AS option_id,
+                    COUNT(DISTINCT o.products_options_id) AS option_count,
+                    GROUP_CONCAT(DISTINCT o.products_options_name
+                        ORDER BY o.products_options_name SEPARATOR ', ') AS option_name
+                FROM $vals v
+                LEFT JOIN $link l
+                    ON l.products_options_values_id=v.products_options_values_id
+                LEFT JOIN $opts o
+                    ON o.products_options_id=l.products_options_id
+                    AND o.language_id=$lang
+                WHERE v.language_id=$lang
+                GROUP BY v.products_options_values_id,
+                    v.products_options_values_name,
+                    v.products_options_values_sort_order
+                ORDER BY v.products_options_values_sort_order,
+                    v.products_options_values_name");
+        } else {
+            $r = $db->Execute("SELECT products_options_values_id AS id,
+                    products_options_values_name AS name,
+                    products_options_values_sort_order AS sort_order,
+                    NULL AS option_id, 0 AS option_count, NULL AS option_name
+                FROM $vals WHERE language_id=$lang
+                ORDER BY products_options_values_sort_order, products_options_values_name");
+        }
         return $this->rows($r, static fn(array $f): array => [
             'id' => (int)$f['id'], 'name' => (string)$f['name'],
             'sort_order' => (int)$f['sort_order'],
+            'option_id' => $f['option_id'] === null ? 0 : (int)$f['option_id'],
+            'option_count' => (int)($f['option_count'] ?? 0),
+            'option_name' => (string)($f['option_name'] ?? ''),
         ]);
     }
 
