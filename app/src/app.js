@@ -1602,6 +1602,11 @@ async function uploadImageToProduct(row, prefix) {
   recordFtpQueue({ file: proc.filename, target: 'images/' + (r.path || proc.filename), status: 'uploaded' });
   product.image = r.path || proc.filename; product._preview = proc.dataUrl;
   if (mediaRow && mediaRow !== product) { mediaRow.image = product.image; mediaRow._preview = proc.dataUrl; }
+  // Upload already saved products_image on the store; keep all-fields in sync
+  // so Save doesn't look like it still needs pressing.
+  if (String(allFields.productId) === String(product.id) && allFields.tables)
+    for (const t of allFields.tables) for (const f of t.fields)
+      if (f.column === 'products_image') { f.value = product.image; allFields.edits.delete(t.table + '.' + f.column); }
   if (grids.media) renderGrid(grids.media);
   renderProducts(); renderInspector(); saveCache();
   const serverNote = r.resize_note ? ` Server: ${r.resize_note}`
@@ -1761,15 +1766,26 @@ function wireAllFields(p) {
       for (const f of t.fields) if (t.table + '.' + f.column === key) return f;
     return null;
   };
-  document.querySelectorAll('[data-af]').forEach(inp => inp.addEventListener('change', () => {
-    const f = findField(inp.dataset.af); if (!f) return;
-    const value = ZenxHelpers.coerceFieldValue(f.type, inp.value, false);
-    const orig = f.value === null ? null : ZenxHelpers.coerceFieldValue(f.type, f.value, false);
-    if (String(value) === String(orig)) allFields.edits.delete(inp.dataset.af);
-    else allFields.edits.set(inp.dataset.af,
-      { table: f.table, column: f.column, type: f.type, value, isNull: false });
-    renderInspector();
-  }));
+  document.querySelectorAll('[data-af]').forEach(inp => {
+    const record = () => {
+      const f = findField(inp.dataset.af); if (!f) return;
+      const value = ZenxHelpers.coerceFieldValue(f.type, inp.value, false);
+      const orig = f.value === null ? null : ZenxHelpers.coerceFieldValue(f.type, f.value, false);
+      if (String(value) === String(orig)) allFields.edits.delete(inp.dataset.af);
+      else allFields.edits.set(inp.dataset.af,
+        { table: f.table, column: f.column, type: f.type, value, isNull: false });
+      // Light up Save as soon as they type — no need to tab out first.
+      const save = $('#afSave');
+      if (save) {
+        save.disabled = !allFields.edits.size;
+        save.textContent = `Save ${allFields.edits.size || ''} field change${allFields.edits.size === 1 ? '' : 's'} to store`;
+      }
+      const label = inp.closest('.af-field');
+      if (label) label.classList.toggle('af-changed', allFields.edits.has(inp.dataset.af));
+    };
+    inp.addEventListener('input', record);
+    inp.addEventListener('change', () => { record(); renderInspector(); });
+  });
   document.querySelectorAll('[data-afnull]').forEach(cb => cb.addEventListener('change', () => {
     const f = findField(cb.dataset.afnull); if (!f) return;
     if (cb.checked && f.value !== null)
@@ -2437,7 +2453,40 @@ $('#helpBtn').onclick = () => switchTab('help');
 $('#licActivate').onclick = () => activateLicense().catch(e => { $('#licStatus').textContent = 'Activation failed: ' + e.message; });
 $('#licRemove').onclick = () => removeLicense().catch(e => { $('#licStatus').textContent = 'Remove failed: ' + e.message; });
 $('#licClose').onclick = () => $('#licenseDialog').close();
+// Draggable section dividers: tree | grid | inspector widths, remembered.
+function initSplitters() {
+  const setup = (splitId, panelId, key, def, invert) => {
+    const split = $('#' + splitId), panel = $('#' + panelId);
+    if (!split || !panel) return;
+    const saved = parseInt(localStorage.getItem(key) || '', 10);
+    if (saved >= 160 && saved <= 900) panel.style.width = saved + 'px';
+    split.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      split.classList.add('dragging');
+      const startX = e.clientX, startW = panel.getBoundingClientRect().width;
+      const move = ev => {
+        const delta = (ev.clientX - startX) * (invert ? -1 : 1);
+        panel.style.width = Math.min(900, Math.max(160, startW + delta)) + 'px';
+      };
+      const up = () => {
+        split.classList.remove('dragging');
+        localStorage.setItem(key, String(Math.round(panel.getBoundingClientRect().width)));
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    });
+    split.addEventListener('dblclick', () => {
+      panel.style.width = def + 'px';
+      localStorage.removeItem(key);
+    });
+  };
+  setup('splitLeft', 'sidebar', 'zenxSidebarW', 272, false);
+  setup('splitRight', 'inspector', 'zenxInspectorW', 296, true);
+}
 (async () => {
+  initSplitters();
   buildTabs();
   buildViews32();
   wireTree();

@@ -41,6 +41,9 @@ button[data-tab].locked .ric::after{content:" 🔒";font-size:11px}
 
 /* ---- workspace ---- */
 #workspace{display:flex;flex:1;min-height:0}
+.splitter{flex:none;width:7px;cursor:col-resize;background:#d4deea;position:relative;z-index:5}
+.splitter:hover,.splitter.dragging{background:#f5a623}
+.splitter::after{content:"⋮";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#71839a;font-size:14px}
 #sidebar{width:272px;flex:none;background:#f7fafd;border-right:1px solid #d4deea;display:flex;flex-direction:column;min-height:0}
 .side-nav{padding:6px 8px;flex:none;max-height:52%;overflow-y:auto}
 #sidebar.no-tree .side-nav{flex:1;max-height:none}

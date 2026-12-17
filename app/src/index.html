@@ -1,10 +1,10 @@
 <!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' https: data:; frame-src 'self' about: data: blob:">
-<title>zenX Store Manager 3.2.2</title><link rel="stylesheet" href="style.css"></head>
+<title>zenX Store Manager 3.2.3</title><link rel="stylesheet" href="style.css"></head>
 <body>
 <header id="titlebar">
   <div class="brand"><div class="mark">zX</div>
-    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.2.2</span></h1><span id="storeLabel">Not connected</span></div>
+    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.2.3</span></h1><span id="storeLabel">Not connected</span></div>
   </div>
   <div class="connect">
     <input id="storeUrl" placeholder="https://yourstore.com" spellcheck="false">
@@ -34,6 +34,7 @@
       <p class="hint tree-hint"><b>All Products</b> at the top shows everything; click a category (e.g. Flooring) to work just that branch. Drag a product row onto a category to assign it; drag a category onto another to move it. ＋ add sub · ✎ rename · ⏻ on/off. Right-click any ribbon button to pin it to Favorites.</p>
     </div>
   </aside>
+  <div class="splitter" id="splitLeft" title="Drag left/right to resize · double-click to reset"></div>
   <main id="main">
   <section id="tab-favorites" hidden></section>
   <section id="tab-categories" hidden>
@@ -141,6 +142,7 @@
   <section id="tab-applanguage" hidden></section>
   <section id="tab-help" hidden></section>
   </main>
+  <div class="splitter" id="splitRight" title="Drag left/right to resize · double-click to reset"></div>
   <aside id="inspector">
     <div class="insp-head"><strong>Product inspector</strong><span id="inspId" class="muted"></span></div>
     <div id="inspBody"><p class="muted">Select a product row to inspect and edit it here.</p></div>
