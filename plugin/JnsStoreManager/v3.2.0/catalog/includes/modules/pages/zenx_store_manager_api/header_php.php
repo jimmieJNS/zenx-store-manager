@@ -67,6 +67,9 @@ try {
         case 'product_search':
             $zenxSmSend(['ok' => true] + $zenxSm->productSearch(
                 (string)($_GET['q'] ?? ''), (int)($_GET['limit'] ?? 50)));
+        case 'xsell':
+            $zenxSmSend(['ok' => true] + $zenxSm->xsell(
+                (string)($_GET['q'] ?? ''), (int)($_GET['limit'] ?? 1000)));
         case 'categories':
             $zenxSmSend(['ok' => true, 'items' => $zenxSm->categories()]);
         case 'manufacturers':

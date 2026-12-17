@@ -18,6 +18,7 @@ const VIEW_DEFS = {
   manufacturers: ['Product Manufacturers', '🏭', 'Store', 'view'],
   featured: ['Featured Products', '⭐', 'Store', 'view'],
   specials: ['Special Products', '％', 'Store', 'view'],
+  xsell: ['XSell / Cross-Sell', '⇄', 'Store', 'view'],
   customers: ['Customers', '👥', 'Store', 'view'],
   orders: ['Orders', '🧾', 'Store', 'view'],
   coupons: ['Discount Coupons', '🎟', 'Store', 'view'],
@@ -500,9 +501,89 @@ function renderProductTypes() {
     simpleTable(state.meta.product_types) +
     '<p class="hint">The Store Manager API does not write product types, so this list is read-only. Everything else about a product — including its type id — is editable in the product inspector (all database fields).</p>';
 }
+function saleCatIds(value) {
+  return String(value || '').split(',').map(v => v.trim()).filter(Boolean);
+}
+function saleCatNames(value) {
+  const byId = new Map((state.categories || []).map(c => [String(c.id), c]));
+  const ids = saleCatIds(value);
+  if (!ids.length) return '(none)';
+  const names = ids.slice(0, 3).map(id => {
+    const c = byId.get(id);
+    return c ? c.name : ('#' + id);
+  });
+  return names.join(', ') + (ids.length > 3 ? ` +${ids.length - 3} more` : '');
+}
+function saleCatDescendants(selectedIds) {
+  const kids = new Map();
+  for (const c of state.categories || []) {
+    const p = String(c.parent_id || 0);
+    if (!kids.has(p)) kids.set(p, []);
+    kids.get(p).push(String(c.id));
+  }
+  const out = [];
+  const seen = new Set();
+  const walk = id => {
+    if (seen.has(id)) return;
+    seen.add(id); out.push(id);
+    for (const k of kids.get(id) || []) walk(k);
+  };
+  selectedIds.forEach(walk);
+  return out;
+}
+function openSaleCategoryPicker(row, onDone) {
+  const selected = new Set(saleCatIds(row.sale_categories_selected ?? row.categories_selected));
+  let dlg = $('#saleCatDialog');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'saleCatDialog';
+    dlg.style.cssText = 'width:min(640px,92vw);max-height:86vh;border:1px solid #b9c6d6;border-radius:12px;padding:16px';
+    document.body.appendChild(dlg);
+  }
+  const cats = [...(state.categories || [])].sort((a, b) =>
+    String(a.path || a.name).localeCompare(String(b.path || b.name)));
+  dlg.innerHTML = `<h3 style="margin:0 0 4px">Sale categories — ${esc(row.sale_name || row.name || '')}</h3>
+    <p class="muted" style="margin:0 0 10px">Tick the categories this sale applies to. Subcategories are included automatically, like Zen Cart SaleMaker.</p>
+    <input id="saleCatSearch" placeholder="Search categories…" style="width:100%;margin-bottom:8px">
+    <div id="saleCatList" style="overflow:auto;max-height:46vh;border:1px solid #d4deea;border-radius:8px;padding:6px"></div>
+    <p class="muted" id="saleCatCount"></p>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button id="saleCatCancel">Cancel</button>
+      <button class="primary" id="saleCatSave">Use these categories</button>
+    </div>`;
+  const list = dlg.querySelector('#saleCatList');
+  const count = dlg.querySelector('#saleCatCount');
+  const paint = () => {
+    const q = dlg.querySelector('#saleCatSearch').value.trim().toLowerCase();
+    const shown = cats.filter(c => !q
+      || String(c.path || c.name).toLowerCase().includes(q)).slice(0, 400);
+    list.innerHTML = shown.map(c => `<label style="display:flex;gap:8px;align-items:center;padding:3px 4px;font-weight:400">
+      <input type="checkbox" data-sale-cat="${esc(c.id)}" ${selected.has(String(c.id)) ? 'checked' : ''} style="width:auto">
+      <span>${esc(c.path || c.name)} <span class="muted">(#${esc(c.id)})</span></span></label>`).join('')
+      || '<p class="muted">No categories match.</p>';
+    list.querySelectorAll('[data-sale-cat]').forEach(cb => cb.onchange = () => {
+      cb.checked ? selected.add(cb.dataset.saleCat) : selected.delete(cb.dataset.saleCat);
+      count.textContent = `${selected.size} selected (${saleCatDescendants([...selected]).length} incl. subcategories)`;
+    });
+    count.textContent = `${selected.size} selected (${saleCatDescendants([...selected]).length} incl. subcategories)`;
+  };
+  dlg.querySelector('#saleCatSearch').addEventListener('input', paint);
+  dlg.querySelector('#saleCatCancel').onclick = () => dlg.close();
+  dlg.querySelector('#saleCatSave').onclick = () => {
+    const ids = [...selected];
+    // Zen Cart format: selected = plain comma list, all = comma-wrapped
+    // expanded list including every subcategory.
+    row.sale_categories_selected = ids.join(',');
+    row.sale_categories_all = ids.length ? ',' + saleCatDescendants(ids).join(',') + ',' : '';
+    dlg.close();
+    onDone();
+  };
+  paint();
+  dlg.showModal();
+}
 function renderSalemaker() {
   const mount = $('#tab-salemaker');
-  mount.innerHTML = viewHead('SaleMaker', 'Category-wide sales. Deduction type: 0 = % off, 1 = $ off, 2 = new price. Dates YYYY-MM-DD.') +
+  mount.innerHTML = viewHead('SaleMaker', 'Category-wide sales. Deduction type: 0 = % off, 1 = $ off, 2 = new price. Dates YYYY-MM-DD. Use the Categories button to pick by name.') +
     '<div id="salemakerGrid"></div>';
   const host = mount.querySelector('#salemakerGrid');
   host.innerHTML = metaGridHtml('salemakers', state.meta.salemakers,
@@ -511,8 +592,30 @@ function renderSalemaker() {
     rerender: renderSalemaker,
     newItem: () => {
       const name = prompt('New SaleMaker sale name:'); if (!name) return null;
-      return { name, deduction_value: 10, deduction_type: 0, pricelist: 0, category: '',
-        date_start: new Date().toISOString().slice(0, 10), date_end: '', status: 1 };
+      return { sale_name: name, sale_deduction_value: 10, sale_deduction_type: 0,
+        sale_categories_selected: '', sale_categories_all: '',
+        sale_date_start: new Date().toISOString().slice(0, 10), sale_date_end: '', sale_status: 1 };
+    }
+  });
+  // Replace raw category-ID cells with a name button + picker.
+  host.querySelectorAll('tbody tr').forEach(tr => {
+    const row = (state.meta.salemakers || []).find(r => String(r.id) === tr.dataset.id);
+    if (!row) return;
+    for (const field of ['sale_categories_selected', 'sale_categories_all']) {
+      const inp = tr.querySelector(`[data-meta-f="${field}"]`);
+      if (!inp) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.title = 'Pick categories by name';
+      btn.textContent = field === 'sale_categories_selected'
+        ? '📂 ' + saleCatNames(row[field])
+        : saleCatIds(row[field]).length + ' incl. subcats';
+      btn.onclick = () => openSaleCategoryPicker(row, () => {
+        pendingMap('salemakers').set(String(row.id), row);
+        renderBadge(); saveCache(); renderSalemaker();
+        status('Sale categories set locally — Push salemakers to save on the store.');
+      });
+      inp.replaceWith(btn);
     }
   });
 }
@@ -1573,7 +1676,7 @@ function renderScheduledTasks(onlyActive) {
   const viewId = onlyActive ? 'activescheduled' : 'scheduledtasks';
   const mount = $('#tab-' + viewId);
   mount.innerHTML = viewHead(onlyActive ? 'Show Active Scheduled Tasks' : 'Show Scheduled Tasks',
-    'Tasks Store Manager runs on this computer (automated import / backup reminders). The app must be running at the scheduled time; for server-side jobs use Automated Backup or your host cron.') +
+    'Tasks Store Manager runs on this computer (automated import / backup reminders). Runs while the app is open, or headlessly via Windows Task Scheduler / cron with --run-scheduled (Addons → Open Windows Scheduler).') +
     scheduledTasksHtml(onlyActive) + `
     <div class="addform"><strong>Add task:</strong>
       <label>Name<input id="stName" placeholder="Nightly product import"></label>
@@ -1612,12 +1715,28 @@ function renderWindowsScheduler() {
   mount.innerHTML = viewHead('Open Windows Scheduler',
     isWin ? 'Opens Windows Task Scheduler so you can schedule Store Manager or backup scripts with Windows itself.'
           : 'Windows Task Scheduler is only on Windows. On Linux/macOS use cron instead — a starter line is below.') +
-    (isWin ? '<p><button id="wsOpen" class="primary">Open Windows Task Scheduler</button></p>'
+    (isWin ? `<p><button id="wsOpen" class="primary">Open Windows Task Scheduler</button></p>
+      <div class="addform"><strong>Run scheduled tasks automatically:</strong>
+        <label>Daily at<input id="wsTime" type="time" value="02:00"></label>
+        <button id="wsCreate" class="primary">Create Windows task</button></div>
+      <p class="hint">Creates a Windows task that opens Store Manager headlessly
+      (<code>--run-scheduled</code>), runs due scheduled tasks, logs to
+      <code>scheduled.log</code> in the app data folder, then closes. Equivalent command:
+      <code>schtasks /Create /TN "zenX Store Manager Scheduled Tasks" /TR "\"path\\zenX Store Manager.exe\" --run-scheduled" /SC DAILY /ST 02:00 /F</code></p>`
       : `<p class="hint">You are running on <b>${esc(platform || 'this system')}</b>. Add a cron job with
          <code>crontab -e</code>, for example a nightly backup reminder at 2:00 AM:</p>
          <pre class="code-preview">0 2 * * *  # zenX Store Manager: open the app / run your backup script here</pre>
          <p class="hint">Store-side automated backups (Tools → Automated Backup) run on the server and do not need this computer on.</p>`) +
     '<h3>Your Store Manager scheduled tasks</h3>' + scheduledTasksHtml(false);
+  const create = mount.querySelector('#wsCreate');
+  if (create) create.onclick = async () => {
+    const time = mount.querySelector('#wsTime').value || '02:00';
+    if (!confirm(`Create a Windows task that runs Store Manager scheduled tasks daily at ${time}?`)) return;
+    try {
+      const r = await window.zenx.createWindowsTask(time);
+      status('Windows task created for ' + time + ' daily. ' + r);
+    } catch (e) { status('Could not create Windows task: ' + e.message); }
+  };
   const b = mount.querySelector('#wsOpen');
   if (b) b.onclick = async () => {
     try { await window.zenx.openScheduler(); status('Windows Task Scheduler opened.'); }
@@ -2456,6 +2575,8 @@ async function renderProfilePages(profileId) {
 
 // ---------- Links: Help / FAQ (offline) ----------
 const FAQ = [
+  ['Scheduled tasks', 'Can scheduled tasks run when Store Manager is closed?',
+   'Yes — launch the app with --run-scheduled (Windows Task Scheduler or cron): it connects with your saved store, runs due scheduled tasks headlessly, logs to scheduled.log in the app data folder, then quits. Addons → Open Windows Scheduler has a one-click “Create Windows task” button. Pending unpushed changes are never discarded by a scheduled run.'], 
   ['Connecting', 'How do I connect Store Manager to my store?',
    'Install/enable the zenX Store Manager plugin in Zen Cart, then in Zen Cart admin go to Tools → zenX Store Manager and generate an access token. In this app, enter your store URL (https://yourstore.com) and paste the token at the top, then press Connect / Pull. Settings → Connection Wizard walks you through it step by step.'],
   ['Connecting', 'What is the access token, and what happens if I regenerate it?',
@@ -2552,6 +2673,153 @@ async function runDueTasks() {
   if (changed) setScheduledTasks(tasks);
 }
 
+
+// ---------- XSell / Cross-Sell ----------
+let xsellRows = null;      // last search results (never the whole table)
+let xsellQuery = '';
+let xsellDemo = null;      // demo pairs, seeded from demo products
+function xsellDemoSeed() {
+  if (xsellDemo) return xsellDemo;
+  const ps = (state.products || []).filter(p => +p.status);
+  const pair = (i, a, b, sort) => ({ id: i, products_id: a.id, xsell_id: b.id, sort_order: sort,
+    product_model: a.model, product_name: a.name, xsell_model: b.model, xsell_name: b.name });
+  xsellDemo = [];
+  if (ps.length >= 4) {
+    xsellDemo.push(pair(1, ps[0], ps[2], 1), pair(2, ps[2], ps[0], 1),
+      pair(3, ps[1], ps[3], 1), pair(4, ps[3], ps[1], 1), pair(5, ps[1], ps[4] || ps[0], 2));
+  }
+  return xsellDemo;
+}
+function xsellResolve(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  const ps = state.products || [];
+  return ps.find(p => String(p.id) === t)
+    || ps.find(p => String(p.model || '').toLowerCase() === t.toLowerCase())
+    || null;
+}
+async function xsellSearch(q) {
+  xsellQuery = q;
+  if (state.demo) {
+    const needle = q.trim().toLowerCase();
+    xsellRows = xsellDemoSeed().filter(r => !needle
+      || [r.product_model, r.product_name, r.xsell_model, r.xsell_name,
+          String(r.products_id), String(r.xsell_id)]
+        .some(v => String(v || '').toLowerCase().includes(needle)));
+    return { total: xsellRows.length, available: true };
+  }
+  const r = await api32('xsell', { query: { q, limit: 1000 } });
+  xsellRows = r.items || [];
+  return r;
+}
+function renderXsell() {
+  const mount = $('#tab-xsell');
+  if (!mount) return;
+  const rows = xsellRows || [];
+  const body = rows.map(r => `<tr>
+      <td><strong>${esc(r.product_model || ('#' + r.products_id))}</strong><br><span class="muted">${esc(r.product_name || '')}</span></td>
+      <td style="text-align:center">→</td>
+      <td><strong>${esc(r.xsell_model || ('#' + r.xsell_id))}</strong><br><span class="muted">${esc(r.xsell_name || '')}</span></td>
+      <td><input data-xsell-sort="${esc(r.id)}" type="number" step="1" value="${esc(r.sort_order)}" style="width:70px" title="Sort order — change and it saves right away"></td>
+      <td><button class="danger" data-xsell-del="${esc(r.id)}"
+        data-label="${esc((r.product_model || r.products_id) + ' → ' + (r.xsell_model || r.xsell_id))}">Delete</button></td>
+    </tr>`).join('');
+  mount.innerHTML = viewHead('XSell / Cross-Sell',
+    '“Customers who bought this also bought…” pairs. Search by model, name or ID — pairs are searched on the store, never pulled whole. Add/delete saves right away.')
+    + `<div class="toolbar">
+        <input id="xsellSearch" placeholder="Search model, name or ID…" value="${esc(xsellQuery)}" style="flex:1;min-width:220px">
+        <button class="primary" id="xsellSearchBtn">Search</button>
+        <span class="muted" id="xsellCount">${xsellRows === null ? 'Search to load pairs.' : rows.length + ' pair(s) shown'}</span>
+      </div>
+      <div class="bulk">
+        <strong>Add pair:</strong>
+        <label>Product <input id="xsellFrom" placeholder="model or ID" style="width:150px"></label>
+        <span>→</span>
+        <label>Cross-sell <input id="xsellTo" placeholder="model or ID" style="width:150px"></label>
+        <label>Sort <input id="xsellSort" type="number" step="1" value="0" style="width:70px"></label>
+        <label><input id="xsellRecip" type="checkbox" checked style="width:auto"> Also add reverse pair</label>
+        <button class="primary" id="xsellAddBtn">Add</button>
+      </div>
+      ${xsellRows === null ? '<p class="muted">Type a model (exact matches come first) and press Search, or search empty for the first 1,000 pairs.</p>'
+        : rows.length ? `<div class="gridwrap tall"><table><thead><tr>
+            <th>Product</th><th></th><th>Cross-sell product</th><th>Sort</th><th></th>
+          </tr></thead><tbody>${body}</tbody></table></div>`
+        : '<p class="muted">No cross-sell pairs match that search.</p>'}`;
+  const doSearch = async () => {
+    const q = mount.querySelector('#xsellSearch').value;
+    try {
+      const r = await xsellSearch(q);
+      if (r.available === false)
+        status('This store has no XSell table — install the Cross Sell (XSell) plugin on the store first.');
+      renderXsell();
+      const c = $('#xsellCount');
+      if (c && r.total !== undefined && r.total > (xsellRows || []).length)
+        c.textContent = `${(xsellRows || []).length} of ${Number(r.total).toLocaleString()} pair(s) shown — narrow the search`;
+    } catch (e) { status('XSell search failed: ' + e.message); }
+  };
+  mount.querySelector('#xsellSearchBtn').onclick = doSearch;
+  mount.querySelector('#xsellSearch').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+  mount.querySelector('#xsellAddBtn').onclick = async () => {
+    const from = xsellResolve(mount.querySelector('#xsellFrom').value);
+    const to = xsellResolve(mount.querySelector('#xsellTo').value);
+    if (!from) return status('Product not found — type an exact model or ID from the pulled products (Connect / Pull first).');
+    if (!to) return status('Cross-sell product not found — type an exact model or ID from the pulled products.');
+    if (String(from.id) === String(to.id)) return status('A product cannot cross-sell itself.');
+    const sort = parseInt(mount.querySelector('#xsellSort').value || '0', 10) || 0;
+    const reciprocal = mount.querySelector('#xsellRecip').checked;
+    try {
+      if (state.demo) {
+        const rowsD = xsellDemoSeed();
+        const exists = (a, b) => rowsD.some(r => String(r.products_id) === String(a) && String(r.xsell_id) === String(b));
+        if (exists(from.id, to.id)) return status('That cross-sell pair already exists (demo).');
+        let nextId = rowsD.reduce((m, r) => Math.max(m, +r.id || 0), 0) + 1;
+        const mk = (a, b) => ({ id: nextId++, products_id: a.id, xsell_id: b.id, sort_order: sort,
+          product_model: a.model, product_name: a.name, xsell_model: b.model, xsell_name: b.name });
+        rowsD.push(mk(from, to));
+        if (reciprocal && !exists(to.id, from.id)) rowsD.push(mk(to, from));
+        status(`Demo: added ${from.model} → ${to.model}${reciprocal ? ' (and reverse)' : ''}.`);
+      } else {
+        await api32('create', { method: 'POST', body: { dataset: 'xsell',
+          item: { products_id: +from.id, xsell_id: +to.id, sort_order: sort, reciprocal: reciprocal ? 1 : 0 } } });
+        status(`Added cross-sell ${from.model} → ${to.model}${reciprocal ? ' (and reverse)' : ''}.`);
+      }
+      await xsellSearch(xsellQuery || from.model);
+      renderXsell();
+    } catch (e) { status('Add failed: ' + e.message); }
+  };
+  mount.querySelectorAll('[data-xsell-del]').forEach(b => b.onclick = async () => {
+    if (!confirm(`Delete cross-sell pair ${b.dataset.label}${state.demo ? ' from demo data' : ' from the store'}? The reverse pair, if any, stays.`)) return;
+    try {
+      if (state.demo) {
+        xsellDemo = xsellDemoSeed().filter(r => String(r.id) !== b.dataset.xsellDel);
+      } else {
+        const r = await api32('delete', { method: 'POST', body: { dataset: 'xsell', ids: [+b.dataset.xsellDel] } });
+        if (r.errors && r.errors.length) throw new Error(r.errors.join('; '));
+      }
+      status(`Deleted cross-sell pair ${b.dataset.label}.`);
+      await xsellSearch(xsellQuery);
+      renderXsell();
+    } catch (e) { status('Delete failed: ' + e.message); }
+  });
+  mount.querySelectorAll('[data-xsell-sort]').forEach(inp => inp.addEventListener('change', async () => {
+    const id = inp.dataset.xsellSort;
+    const sort = parseInt(inp.value || '0', 10) || 0;
+    try {
+      if (state.demo) {
+        const row = xsellDemoSeed().find(r => String(r.id) === id);
+        if (row) row.sort_order = sort;
+      } else {
+        const r = await api32('update', { method: 'POST', body: { dataset: 'xsell',
+          items: [{ id: +id, sort_order: sort }] } });
+        if (r.errors && r.errors.length) throw new Error(r.errors.join('; '));
+      }
+      const row = (xsellRows || []).find(r => String(r.id) === id);
+      if (row) row.sort_order = sort;
+      status('Sort order saved.');
+    } catch (e) { status('Sort save failed: ' + e.message); }
+  }));
+}
+
 // ---------- view dispatcher ----------
 const VIEW_RENDERERS = {
   favorites: renderFavorites,
@@ -2559,6 +2827,7 @@ const VIEW_RENDERERS = {
   salemaker: renderSalemaker,
   storelanguage: renderStoreLanguage,
   emailtemplates: renderEmailTemplates,
+  xsell: renderXsell,
   importexport: renderImportExport,
   customers: renderCustomerAdd,
   orders: renderOrderTools,

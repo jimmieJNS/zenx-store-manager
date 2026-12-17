@@ -40,7 +40,7 @@ class JnsStoreManager
             'admin_users', 'admin_user_save', 'admin_user_delete',
             'admin_profiles', 'admin_profile_save', 'admin_profile_delete',
             'admin_profile_pages', 'admin_profile_pages_save',
-            'product_search'];
+            'product_search', 'xsell'];
     }
 
     /** Sensitive config keys are masked on read and rejected on write. */
@@ -279,6 +279,63 @@ class JnsStoreManager
         return ['items' => $items];
     }
 
+    /**
+     * Cross-sell (XSell) pairs, searched by model/name/id on either side.
+     * Exact model matches rank first. Never dumps the whole table:
+     * capped at 1000 rows, and an empty query returns the first page
+     * ordered by product model.
+     */
+    public function xsell(string $q, int $limit): array
+    {
+        global $db;
+        $table = $this->tbl('TABLE_PRODUCTS_XSELL', 'products_xsell');
+        if (!$this->tableExists($table)) {
+            return ['items' => [], 'total' => 0, 'available' => false];
+        }
+        $q = trim($q);
+        $limit = max(1, min(1000, $limit));
+        $lang = $this->languageId();
+        $where = '1=1';
+        $order = 'p.products_model, x.sort_order, xp.products_model';
+        if ($q !== '') {
+            $like = '%' . zen_db_input(str_replace(['%', '_'], ['\\%', '\\_'], $q)) . '%';
+            $exact = zen_db_input($q);
+            $idQ = ctype_digit($q) ? (int)$q : 0;
+            $where = "(p.products_model='$exact' OR xp.products_model='$exact'"
+                . " OR p.products_model LIKE '$like' OR xp.products_model LIKE '$like'"
+                . " OR pd.products_name LIKE '$like' OR xd.products_name LIKE '$like'"
+                . " OR x.products_id=$idQ OR x.xsell_id=$idQ)";
+            $order = "(p.products_model='$exact' OR xp.products_model='$exact') DESC,"
+                . " (x.products_id=$idQ OR x.xsell_id=$idQ) DESC,"
+                . " p.products_model, x.sort_order, xp.products_model";
+        }
+        $from = "$table x"
+            . " LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id=x.products_id"
+            . " LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd"
+            . " ON pd.products_id=x.products_id AND pd.language_id=$lang"
+            . " LEFT JOIN " . TABLE_PRODUCTS . " xp ON xp.products_id=x.xsell_id"
+            . " LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " xd"
+            . " ON xd.products_id=x.xsell_id AND xd.language_id=$lang";
+        $count = $db->Execute("SELECT COUNT(*) AS c FROM $from WHERE $where");
+        $r = $db->Execute("SELECT x.ID AS id, x.products_id, x.xsell_id, x.sort_order,"
+            . " COALESCE(p.products_model,'') AS product_model,"
+            . " COALESCE(pd.products_name,'') AS product_name,"
+            . " COALESCE(xp.products_model,'') AS xsell_model,"
+            . " COALESCE(xd.products_name,'') AS xsell_name"
+            . " FROM $from WHERE $where ORDER BY $order LIMIT $limit");
+        $items = $this->rows($r, static fn(array $f): array => [
+            'id' => (int)$f['id'],
+            'products_id' => (int)$f['products_id'],
+            'xsell_id' => (int)$f['xsell_id'],
+            'sort_order' => (int)$f['sort_order'],
+            'product_model' => (string)$f['product_model'],
+            'product_name' => (string)$f['product_name'],
+            'xsell_model' => (string)$f['xsell_model'],
+            'xsell_name' => (string)$f['xsell_name'],
+        ]);
+        return ['items' => $items, 'total' => (int)$count->fields['c'], 'available' => true];
+    }
+
     public function categories(): array
     {
         global $db;
@@ -417,6 +474,16 @@ class JnsStoreManager
         ]);
     }
 
+    /** Stock Zen Cart calls it products_options_sort_order on
+     *  products_attributes; some forks renamed it. Null when neither. */
+    private function attrSortCol(string $table): ?string
+    {
+        foreach (['products_options_sort_order', 'products_attributes_sort_order'] as $c) {
+            if ($this->columnExists($table, $c)) return $c;
+        }
+        return null;
+    }
+
     public function attributes(int $limit, int $offset): array
     {
         global $db;
@@ -425,6 +492,9 @@ class JnsStoreManager
         if (!$this->tableExists($attrs)) return ['total' => 0, 'items' => []];
         $count = $db->Execute("SELECT COUNT(*) AS c FROM $attrs");
         $lang = $this->languageId();
+        $sortCol = $this->attrSortCol($attrs);
+        $sortSel = $sortCol ? "a.$sortCol AS sort_order" : "0 AS sort_order";
+        $sortBy = $sortCol ? "a.$sortCol, " : "";
         $r = $db->Execute("SELECT a.products_attributes_id AS id, a.products_id,
                 COALESCE(p.products_model,'') AS model,
                 COALESCE(o.products_options_name,'') AS `option`,
@@ -432,14 +502,14 @@ class JnsStoreManager
                 a.options_values_price AS price, a.price_prefix AS prefix,
                 a.products_attributes_weight AS weight,
                 a.products_attributes_weight_prefix AS weight_prefix,
-                a.products_attributes_sort_order AS sort_order
+                $sortSel
             FROM $attrs a
             LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id=a.products_id
             LEFT JOIN " . $this->tbl('TABLE_PRODUCTS_OPTIONS', 'products_options')
                 . " o ON o.products_options_id=a.options_id AND o.language_id=$lang
             LEFT JOIN " . $this->tbl('TABLE_PRODUCTS_OPTIONS_VALUES', 'products_options_values')
                 . " v ON v.products_options_values_id=a.options_values_id AND v.language_id=$lang
-            ORDER BY a.products_id, a.products_attributes_sort_order, a.products_attributes_id
+            ORDER BY a.products_id, {$sortBy}a.products_attributes_id
             LIMIT $limit OFFSET $offset");
         $items = $this->rows($r, static fn(array $f): array => [
             'id' => (int)$f['id'], 'products_id' => (int)$f['products_id'],
@@ -1194,13 +1264,15 @@ class JnsStoreManager
                             || !$this->exists($table, 'products_attributes_id', $id)) {
                             throw new InvalidArgumentException("Attribute $id not found");
                         }
-                        $this->applyFields($table, 'products_attributes_id', $id, $it, [
+                        $attrSpec = [
                             'price' => ['options_values_price', 'float'],
                             'prefix' => ['price_prefix', 'prefix'],
                             'weight' => ['products_attributes_weight', 'float'],
                             'weight_prefix' => ['products_attributes_weight_prefix', 'prefix'],
-                            'sort_order' => ['products_attributes_sort_order', 'int'],
-                        ]);
+                        ];
+                        $attrSort = $this->attrSortCol($table);
+                        if ($attrSort) $attrSpec['sort_order'] = [$attrSort, 'int'];
+                        $this->applyFields($table, 'products_attributes_id', $id, $it, $attrSpec);
                         break;
 
                     case 'media':
@@ -1296,6 +1368,18 @@ class JnsStoreManager
                             'email' => ['customers_email_address', 'string:255'],
                             'group' => ['customers_group_pricing', 'int'],
                             'fax' => ['customers_fax', 'string:32'],
+                        ]);
+                        break;
+
+                    case 'xsell':
+                        $id = (int)($it['id'] ?? 0);
+                        $table = $this->tbl('TABLE_PRODUCTS_XSELL', 'products_xsell');
+                        if ($id <= 0 || !$this->tableExists($table)
+                            || !$this->exists($table, 'ID', $id)) {
+                            throw new InvalidArgumentException("XSell pair $id not found");
+                        }
+                        $this->applyFields($table, 'ID', $id, $it, [
+                            'sort_order' => ['sort_order', 'int'],
                         ]);
                         break;
 
@@ -1466,6 +1550,39 @@ class JnsStoreManager
                     substr(trim((string)($item['url'] ?? '')), 0, 255));
                 break;
 
+            case 'xsell':
+                $table = $this->tbl('TABLE_PRODUCTS_XSELL', 'products_xsell');
+                if (!$this->tableExists($table)) {
+                    throw new InvalidArgumentException('XSell table not found — install the Cross Sell (XSell) plugin on the store first');
+                }
+                $pid = (int)($item['products_id'] ?? 0);
+                $xid = (int)($item['xsell_id'] ?? 0);
+                if ($pid <= 0 || !$this->exists(TABLE_PRODUCTS, 'products_id', $pid)) {
+                    throw new InvalidArgumentException("Product $pid not found");
+                }
+                if ($xid <= 0 || !$this->exists(TABLE_PRODUCTS, 'products_id', $xid)) {
+                    throw new InvalidArgumentException("Cross-sell product $xid not found");
+                }
+                if ($pid === $xid) {
+                    throw new InvalidArgumentException('A product cannot cross-sell itself');
+                }
+                $sort = (int)($item['sort_order'] ?? 0);
+                $pairExists = function (int $a, int $b) use ($table): bool {
+                    return $this->exists($table, 'products_id', $a, "AND xsell_id=$b");
+                };
+                if ($pairExists($pid, $xid)) {
+                    throw new InvalidArgumentException('That cross-sell pair already exists');
+                }
+                global $db;
+                $db->Execute("INSERT INTO $table (products_id, xsell_id, sort_order)"
+                    . " VALUES ($pid, $xid, $sort)");
+                $id = (int)$db->Insert_ID();
+                if (!empty($item['reciprocal']) && !$pairExists($xid, $pid)) {
+                    $db->Execute("INSERT INTO $table (products_id, xsell_id, sort_order)"
+                        . " VALUES ($xid, $pid, $sort)");
+                }
+                break;
+
             case 'salemakers':
             case 'currencies':
             case 'languages':
@@ -1551,6 +1668,32 @@ class JnsStoreManager
                             $db->Execute("DELETE FROM $link WHERE products_options_id=$id");
                         }
                         $db->Execute("DELETE FROM $table WHERE products_options_id=$id");
+                        break;
+                    case 'attributes':
+                        $table = $this->tbl('TABLE_PRODUCTS_ATTRIBUTES', 'products_attributes');
+                        if (!$this->tableExists($table)
+                            || !$this->exists($table, 'products_attributes_id', $id)) {
+                            throw new InvalidArgumentException("Attribute $id not found");
+                        }
+                        $db->Execute("DELETE FROM $table WHERE products_attributes_id=$id");
+                        break;
+                    case 'manufacturers':
+                        if (!$this->exists(TABLE_MANUFACTURERS, 'manufacturers_id', $id)) {
+                            throw new InvalidArgumentException("Manufacturer $id not found");
+                        }
+                        if ($this->exists(TABLE_PRODUCTS, 'manufacturers_id', $id)) {
+                            throw new InvalidArgumentException("Manufacturer $id still has products — reassign them first");
+                        }
+                        $info = $this->tbl('TABLE_MANUFACTURERS_INFO', 'manufacturers_info');
+                        if ($this->tableExists($info)) $db->Execute("DELETE FROM $info WHERE manufacturers_id=$id");
+                        $db->Execute("DELETE FROM " . TABLE_MANUFACTURERS . " WHERE manufacturers_id=$id");
+                        break;
+                    case 'xsell':
+                        $table = $this->tbl('TABLE_PRODUCTS_XSELL', 'products_xsell');
+                        if (!$this->tableExists($table) || !$this->exists($table, 'ID', $id)) {
+                            throw new InvalidArgumentException("XSell pair $id not found");
+                        }
+                        $db->Execute("DELETE FROM $table WHERE ID=$id");
                         break;
                     case 'salemakers':
                     case 'currencies':
@@ -3538,6 +3681,12 @@ class JnsStoreManager
                 $where = 'language_id=' . $this->languageId();
             }
             $out[$key] = $this->genericRows($table, $limit, $where);
+            if ($key === 'salemakers') {
+                foreach ($out[$key] as &$row) {
+                    if (!isset($row['id']) && isset($row['sale_id'])) $row['id'] = $row['sale_id'];
+                }
+                unset($row);
+            }
             if ($key === 'order_statuses' && $out[$key] === []) {
                 $out[$key] = $this->genericRows($table, $limit);
             }
@@ -3557,7 +3706,7 @@ class JnsStoreManager
             case 'salemakers':
                 $t = $this->firstTable(['salemaker_sales', 'salemakers', 'salemaker']);
                 if ($t === null) return null;
-                return [$t, 'salemaker_id', [
+                return [$t, $this->columnExists($t, 'sale_id') ? 'sale_id' : 'salemaker_id', [
                     'name' => ['sale_name', 'string:255'],
                     'sale_name' => ['sale_name', 'string:255'],
                     'deduction_value' => ['sale_deduction_value', 'float'],
@@ -3570,8 +3719,8 @@ class JnsStoreManager
                     'sale_pricerange_to' => ['sale_pricerange_to', 'float'],
                     'specials_condition' => ['sale_specials_condition', 'int'],
                     'sale_specials_condition' => ['sale_specials_condition', 'int'],
-                    'categories_all' => ['sale_categories_all', 'bool'],
-                    'sale_categories_all' => ['sale_categories_all', 'bool'],
+                    'categories_all' => ['sale_categories_all', 'string'],
+                    'sale_categories_all' => ['sale_categories_all', 'string'],
                     'categories_selected' => ['sale_categories_selected', 'string'],
                     'sale_categories_selected' => ['sale_categories_selected', 'string'],
                     'date_start' => ['sale_date_start', 'date'],

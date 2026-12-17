@@ -6,16 +6,18 @@ const { verifyLicenseKey } = require('./license');
 const http = require('http');
 
 let win;
+const RUN_SCHEDULED = process.argv.includes('--run-scheduled');
+const SHOW_HELP = process.argv.includes('--help') || process.argv.includes('-h');
 const profilePath = () => path.join(app.getPath('userData'), 'profile.json');
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1180, minHeight: 700,
-    backgroundColor: '#0f2745', autoHideMenuBar: true,
+    backgroundColor: '#0f2745', autoHideMenuBar: true, show: !RUN_SCHEDULED,
     title: 'zenX Store Manager',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });
-  win.loadFile(path.join(__dirname, 'index.html'));
+  win.loadFile(path.join(__dirname, 'index.html'), RUN_SCHEDULED ? { query: { runScheduled: '1' } } : undefined);
   // Right-click copy/paste menu (Electron has none by default).
   win.webContents.on('context-menu', (_e, params) => {
     const items = [];
@@ -30,7 +32,45 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  if (SHOW_HELP) {
+    console.log('zenX Store Manager\n  (no flags)        Open the app\n'
+      + '  --run-scheduled   Run due scheduled tasks headlessly, log to scheduled.log in the app data folder, then quit\n'
+      + '  --help            Show this help');
+    app.quit();
+    return;
+  }
+  createWindow();
+  if (RUN_SCHEDULED) {
+    // Safety net: never hang a scheduled run forever.
+    setTimeout(() => { logScheduled('Timed out after 15 minutes — quitting.'); app.quit(); }, 15 * 60 * 1000);
+  }
+});
+function logScheduled(message) {
+  try {
+    const file = path.join(app.getPath('userData'), 'scheduled.log');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, new Date().toISOString() + ' ' + message + '\n');
+  } catch {}
+  console.log('[scheduled] ' + message);
+}
+ipcMain.handle('scheduled:done', (_e, message) => {
+  logScheduled(String(message || 'Done.'));
+  if (RUN_SCHEDULED) setTimeout(() => app.quit(), 250);
+  return true;
+});
+ipcMain.handle('scheduled:createWindowsTask', async (_e, time) => {
+  if (process.platform !== 'win32') throw new Error('Windows Task Scheduler is only on Windows.');
+  const t = /^\d{2}:\d{2}$/.test(String(time || '')) ? time : '02:00';
+  const exe = process.execPath;
+  const { execFile } = require('child_process');
+  return new Promise((resolve, reject) => {
+    execFile('schtasks.exe', ['/Create', '/TN', 'zenX Store Manager Scheduled Tasks',
+      '/TR', '"' + exe + '" --run-scheduled', '/SC', 'DAILY', '/ST', t, '/F'],
+      (err, stdout, stderr) => err ? reject(new Error(String(stderr || err.message).trim()))
+        : resolve(String(stdout || 'Created.').trim()));
+  });
+});
 // Electron has no window.prompt(); provide a modal input dialog instead.
 // Renderer blocks on sendSync while this modal collects the value.
 ipcMain.on('zenx:prompt', (event, message, value) => {

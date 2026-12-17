@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('zenx', {
   licenseSave: patch => ipcRenderer.invoke('license:save', patch),
   openExternal: url => ipcRenderer.invoke('shell:openExternal', url),
   openScheduler: () => ipcRenderer.invoke('shell:openScheduler'),
+  scheduledDone: message => ipcRenderer.invoke('scheduled:done', message),
+  createWindowsTask: time => ipcRenderer.invoke('scheduled:createWindowsTask', time),
   profilesLoad: () => ipcRenderer.invoke('profiles:load'),
   profilesSave: profiles => ipcRenderer.invoke('profiles:save', profiles),
   secretsGet: key => ipcRenderer.invoke('secrets:get', key),

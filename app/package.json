@@ -51,5 +51,5 @@
     "test": "node test/csv.test.js && node test/formats.test.js && node test/helpers.test.js && node test/license.test.js && node test/views32.test.js",
     "dist:linux": "electron-builder --linux AppImage --x64"
   },
-  "version": "3.2.5"
+  "version": "3.2.6"
 }

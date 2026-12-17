@@ -185,7 +185,7 @@ function buildGrid(mount, cfg) {
     </div>
     <div class="gridwrap ${cfg.short ? 'short' : ''}"><table>
       <thead><tr>${cfg.selectable === false ? '' : '<th><input type="checkbox" class="g-checkall"></th>'}${
-        cfg.cols.map(c => `<th>${esc(c.label)}</th>`).join('')}</tr></thead>
+        cfg.cols.map(c => `<th>${esc(c.label)}</th>`).join('') + (cfg.rowDelete ? '<th></th>' : '')}</tr></thead>
       <tbody></tbody></table></div>
     ${cfg.hint ? `<p class="hint">${cfg.hint}</p>` : ''}`;
   mount.appendChild(el);
@@ -245,8 +245,10 @@ function renderGrid(cfg) {
   cfg.el.querySelector('tbody').innerHTML = show.map(row =>
     `<tr data-id="${esc(row.id)}" class="${pend.has(String(row.id)) || pend.has(row.id) ? 'changed' : ''}">` +
     (cfg.selectable === false ? '' : '<td><input type="checkbox" class="sel"></td>') +
-    cfg.cols.map(c => cellHtml(cfg, row, c)).join('') + '</tr>').join('') ||
-    `<tr><td colspan="${cfg.cols.length + 1}" class="muted">No rows — connect &amp; pull, or load Demo data.</td></tr>`;
+    cfg.cols.map(c => cellHtml(cfg, row, c)).join('') +
+    (cfg.rowDelete ? `<td><button class="danger g-rowdel" title="Delete this ${esc(cfg.deleteLabel || 'row')}">🗑</button></td>` : '') +
+    '</tr>').join('') ||
+    `<tr><td colspan="${cfg.cols.length + 2}" class="muted">No rows — connect &amp; pull, or load Demo data.</td></tr>`;
   cfg.el.querySelectorAll('tbody [data-f]').forEach(inp => inp.addEventListener('change', () => {
     const tr = inp.closest('tr');
     const row = (cfg.rows() || []).find(r => String(r.id) === tr.dataset.id);
@@ -259,6 +261,10 @@ function renderGrid(cfg) {
     tr.classList.add('changed');
     markPending(cfg, row);
   }));
+  cfg.el.querySelectorAll('tbody .g-rowdel').forEach(b => b.onclick = () => {
+    const row = (cfg.rows() || []).find(r => String(r.id) === b.closest('tr').dataset.id);
+    if (row) deleteRow(cfg, row).catch(e => status('Delete failed: ' + e.message));
+  });
   renderBadge();
 }
 function markPending(cfg, row) {
@@ -362,6 +368,27 @@ async function createItem(dataset, item, localRow, label) {
   status(`Created ${label} on the store${r.id ? ` (id ${r.id})` : ''}.`);
   return r.id;
 }
+function rowLabel(row) {
+  return row.name || row.model || row.code
+    || [row.option, row.value].filter(Boolean).join(': ')
+    || ('#' + row.id);
+}
+async function deleteRow(cfg, row) {
+  const label = cfg.deleteLabel || 'row';
+  if (!confirm(`Delete ${label} “${rowLabel(row)}”${state.demo ? ' from demo data' : ' from the store'}? This cannot be undone.`)) return;
+  if (!state.demo) {
+    const r = await api('delete', { method: 'POST', body: { dataset: cfg.dataset, ids: [+row.id || row.id] } });
+    if (r.errors && r.errors.length) throw new Error(r.errors.slice(0, 3).join('; '));
+  }
+  const rows = state[cfg.dataset];
+  if (Array.isArray(rows)) {
+    const i = rows.findIndex(r => String(r.id) === String(row.id));
+    if (i >= 0) rows.splice(i, 1);
+  }
+  pendingMap(cfg.pendingKey).delete(String(row.id));
+  renderGrid(cfg); renderBadge(); saveCache();
+  status(`Deleted ${label} “${rowLabel(row)}”${state.demo ? ' (demo)' : ''}.`);
+}
 async function deleteSelected(cfg, dataset, label) {
   const rows = selectedRows(cfg);
   if (!rows.length) return status(`Tick at least one ${label} first.`);
@@ -441,7 +468,7 @@ function buildTabs() {
   });
   // Manufacturers
   buildGrid($('#tab-manufacturers'), {
-    key: 'manufacturers', title: 'Manufacturers', dataset: 'manufacturers', rows: () => state.manufacturers,
+    key: 'manufacturers', rowDelete: true, deleteLabel: 'manufacturer', title: 'Manufacturers', dataset: 'manufacturers', rows: () => state.manufacturers,
     cols: [C.id, C.name, { k: 'product_count', label: 'Products' }, C.image, { k: 'url', label: 'URL', editable: true, cls: 'wide' }],
     hint: 'Manufacturers only. Edit names, logo image paths and URLs, then Push manufacturers. Products = how many pulled products carry this manufacturer.',
     extraToolbar: el => el.appendChild(addButton('＋ Add manufacturer', async () => {
@@ -452,7 +479,7 @@ function buildTabs() {
   // Options / Values / Attributes
   const optPanes = subTabs($('#tab-options'), [['options', 'Options'], ['values', 'Option Values'], ['attributes', 'Attributes']]);
   buildGrid(optPanes.options, {
-    key: 'options', title: 'Options', dataset: 'options', rows: () => state.options,
+    key: 'options', rowDelete: true, deleteLabel: 'option', title: 'Options', dataset: 'options', rows: () => state.options,
     cols: [C.id, C.name, C.sort, { k: 'type', label: 'Type', type: 'number', editable: true }],
     hint: 'Option names (Color, Size…). Type: 0 = dropdown, 1 = text, 2 = radio, 3 = checkbox, 4 = file, 5 = read-only.',
     extraToolbar: el => {
@@ -464,7 +491,7 @@ function buildTabs() {
     }
   });
   buildGrid(optPanes.values, {
-    key: 'option_values', title: 'Option values', dataset: 'option_values', rows: () => state.option_values,
+    key: 'option_values', rowDelete: true, deleteLabel: 'option value', title: 'Option values', dataset: 'option_values', rows: () => state.option_values,
     cols: [C.id, C.name, C.sort],
     hint: 'The choices shoppers pick (Honey Pecan, 12x24…).',
     extraToolbar: el => {
@@ -476,7 +503,7 @@ function buildTabs() {
     }
   });
   buildGrid(optPanes.attributes, {
-    key: 'attributes', title: 'Attributes', dataset: 'attributes', rows: () => state.attributes,
+    key: 'attributes', rowDelete: true, deleteLabel: 'attribute', title: 'Attributes', dataset: 'attributes', rows: () => state.attributes,
     cols: [C.id, { k: 'products_id', label: 'Product ID' }, { k: 'model', label: 'Model' },
       { k: 'option', label: 'Option' }, { k: 'value', label: 'Value', cls: 'name' },
       { k: 'price', label: 'Price +/-', type: 'money', editable: true },
@@ -539,7 +566,7 @@ function buildTabs() {
   couponForm.appendChild(cpBtn);
   promoPanes.coupons.appendChild(couponForm);
   buildGrid(promoPanes.coupons, {
-    key: 'coupons', title: 'Coupons', dataset: 'coupons', rows: () => state.coupons,
+    key: 'coupons', rowDelete: true, deleteLabel: 'coupon', title: 'Coupons', dataset: 'coupons', rows: () => state.coupons,
     cols: [C.id, { k: 'code', label: 'Code', editable: true, cls: 'model' },
       { k: 'name', label: 'Name', editable: true, cls: 'name' },
       { k: 'amount', label: 'Amount', type: 'money', editable: true },
@@ -558,7 +585,7 @@ function buildTabs() {
       () => deleteSelected(grids.coupons, 'coupons', 'coupon'), 'danger'))
   });
   buildGrid(promoPanes.specials, {
-    key: 'specials', title: 'Specials', dataset: 'specials', rows: () => state.specials,
+    key: 'specials', rowDelete: true, deleteLabel: 'special', title: 'Specials', dataset: 'specials', rows: () => state.specials,
     cols: [C.id, { k: 'products_id', label: 'Product ID' }, { k: 'model', label: 'Model' },
       { k: 'name', label: 'Name', cls: 'name' },
       { k: 'price', label: 'Special price $', type: 'money', editable: true },
@@ -577,7 +604,7 @@ function buildTabs() {
     }
   });
   buildGrid(promoPanes.featured, {
-    key: 'featured', title: 'Featured', dataset: 'featured', rows: () => state.featured,
+    key: 'featured', rowDelete: true, deleteLabel: 'featured product', title: 'Featured', dataset: 'featured', rows: () => state.featured,
     cols: [C.id, { k: 'products_id', label: 'Product ID' }, { k: 'model', label: 'Model' },
       { k: 'name', label: 'Name', cls: 'name' },
       { k: 'expires_date', label: 'Expires', type: 'date', editable: true }, C.status],
@@ -981,7 +1008,7 @@ async function pullAll() {
   if (ping.features) state.pluginFeatures = ping.features;
   status(`Connected to ${ping.store}. Detecting installed plugins…`);
   const skipped = [];
-  const grab = async (label, fn) => { try { await fn(); } catch (e) { skipped.push(label); } };
+  const grab = async (label, fn) => { try { await fn(); } catch (e) { skipped.push(label + ' (' + String(e && e.message || e).slice(0, 140) + ')'); } };
   let pluginsOk = false;
   await grab('plugin detection', async () => {
     const r = await api('plugins');
@@ -1044,7 +1071,7 @@ async function pullAll() {
     `${state.orders.length} orders, ${state.configuration.length} settings. ` +
     (pluginsOk ? `Detected ${ps.total} plugins (${ps.zenx} zenX, ${ps.third_party} third-party).` : '') +
     booksNote + ' Saved for offline work.' +
-    (skipped.length ? ` Not available from this store's plugin yet: ${skipped.join(', ')} — update the Store Manager plugin to v3.2.0.` : ''));
+    (skipped.length ? ` ⚠ Pull failed for: ${skipped.join('; ')}.` : ''));
 }
 function loadDemo() {
   const d = ZenxDemo.demoData();
@@ -2518,4 +2545,18 @@ function initSplitters() {
   if (state.products.length || state.categories.length)
     status(`Offline ${state.demo ? 'demo ' : ''}store loaded: ${state.products.length.toLocaleString()} products, ` +
       `${state.categories.length} categories${totalPending() ? `, ${totalPending()} pending change(s)` : ''}. Connect to refresh.`);
+  if (new URLSearchParams(location.search).get('runScheduled')) {
+    // Headless scheduled run (Windows Task Scheduler / cron): never prompt,
+    // connect with the saved profile, run due tasks, log, quit.
+    window.confirm = () => false;
+    try {
+      if (!p.storeUrl || !p.token) throw new Error('No saved store connection — open the app once and Connect / Pull first.');
+      if (!totalPending()) await pullAll();
+      await runDueTasks();
+      await window.zenx.scheduledDone('Due scheduled tasks ran. Status: '
+        + ($('#status') ? $('#status').textContent : 'done'));
+    } catch (e) {
+      await window.zenx.scheduledDone('Scheduled run failed: ' + e.message).catch(() => {});
+    }
+  }
 })();
