@@ -562,7 +562,7 @@ async function openScanner() {
     return;
   }
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    scanStream = await rearCameraStream();
     const video = $('#scanVideo'); video.srcObject = scanStream;
     await video.play().catch(() => {});
     setTimeout(() => { if (video && !video.videoWidth && $('#scanMsg'))
@@ -579,6 +579,17 @@ async function openScanner() {
   }
 }
 
+async function rearCameraStream() {
+  // Some phones hand back the selfie camera for a plain request — ask exact,
+  // then pick a rear-labelled device, then fall back to any camera.
+  try { return await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: 'environment' } }, audio: false }); } catch {}
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const rear = devices.find(d => d.kind === 'videoinput' && /back|rear|environment/i.test(d.label));
+    if (rear) return await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: rear.deviceId } }, audio: false });
+  } catch {}
+  return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+}
 async function openQrScanner() {
   sheet(`<div class="row"><h2 style="margin:0">Scan connect QR</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
   <video class="scan" id="scanVideo" playsinline muted autoplay></video>
@@ -588,7 +599,7 @@ async function openQrScanner() {
     return;
   }
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    scanStream = await rearCameraStream();
     const video = $('#scanVideo'); video.srcObject = scanStream;
     await video.play().catch(() => {});
     setTimeout(() => { if (video && !video.videoWidth && $('#scanMsg'))
