@@ -339,6 +339,7 @@ function viewStores() {
     <label>Store URL (https)</label><input id="fUrl" type="url" inputmode="url" placeholder="https://yourstore.com">
     <label>Access token</label><input id="fToken" type="password" autocomplete="off" placeholder="From admin → Tools → zenX Store Manager">
     <div id="connectStatus" class="hidden" role="status" style="margin:8px 0;padding:10px 12px;border-radius:10px;font-size:14.5px"></div>
+    <button class="btn amber block" id="scanQrBtn">📷 Scan QR code from admin</button>
     <button class="btn block" id="connectBtn">Connect &amp; pull</button>
     <button class="btn ghost block" id="demoBtn">${demo ? 'Exit demo' : 'Try demo data'}</button>
     <p class="mut small">The token is stored only on this phone/browser (local storage), never sent anywhere except your store over HTTPS. Anyone with the token can manage the store — keep your phone locked, and revoke/regenerate the token in admin if the phone is lost.</p>
@@ -575,6 +576,38 @@ async function openScanner() {
   }
 }
 
+async function openQrScanner() {
+  sheet(`<div class="row"><h2 style="margin:0">Scan connect QR</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+  <video class="scan" id="scanVideo" playsinline muted></video>
+  <p class="mut" id="scanMsg">In your store admin: Tools → zenX Store Manager → Generate token, then point the camera at the QR code…</p>`);
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+    $('#scanMsg').textContent = 'Camera scanning is not supported in this browser (needs Chrome/Android or a recent Safari over HTTPS). Paste the token instead.';
+    return;
+  }
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const video = $('#scanVideo'); video.srcObject = scanStream; await video.play();
+    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+    scanTimer = setInterval(async () => {
+      try {
+        const codes = await detector.detect(video);
+        if (!codes.length) return;
+        const raw = codes[0].rawValue || '';
+        const m = raw.match(/^zenxsm:\/\/connect\?(.+)$/);
+        if (!m) { $('#scanMsg').textContent = 'That QR is not a zenX connect code — try the one in admin.'; return; }
+        const q = new URLSearchParams(m[1]);
+        stopScan(); closeSheet();
+        if (q.get('url')) $('#fUrl').value = q.get('url');
+        if (q.get('token')) $('#fToken').value = q.get('token');
+        if (!$('#fName').value) $('#fName').value = (q.get('url') || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
+        toast('QR scanned — tap Connect & pull');
+      } catch {}
+    }, 350);
+  } catch (e) {
+    $('#scanMsg').textContent = 'Camera unavailable (' + e.message + '). Allow camera permission and use HTTPS, or paste the token.';
+  }
+}
+
 /* ---------------- Render / events ---------------- */
 function bindOrderButtons(root) {
   root.querySelectorAll('[data-order]').forEach(b => b.onclick = () => openOrder(Number(b.dataset.order)));
@@ -611,6 +644,7 @@ function render() {
     clearTimeout(prodTimer); prodTimer = setTimeout(() => searchProducts(ps.value), 350); };
   const sb = $('#scanBtn'); if (sb) sb.onclick = openScanner;
   const cb = $('#connectBtn'); if (cb) cb.onclick = connectStore;
+  const qb = $('#scanQrBtn'); if (qb) qb.onclick = openQrScanner;
   const db = $('#demoBtn'); if (db) db.onclick = toggleDemo;
   const db2 = $('#demoBtn2'); if (db2) db2.onclick = toggleDemo;
   const sim = $('#simOrderBtn'); if (sim) sim.onclick = () => simulateDemoOrder();

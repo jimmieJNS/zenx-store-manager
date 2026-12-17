@@ -48,7 +48,18 @@ permissions — with bulk edit and CSV import/export.</p>
 <div class="alert alert-warning"><strong>Copy this access token now — it is shown only once.</strong><br>
 <code style="font-size:16px"><?php echo $e($newToken); ?></code><br>
 Paste it into the Windows app with your store URL (<?php echo $e(defined('HTTPS_SERVER') ? HTTPS_SERVER : ''); ?>).
-Generating a new token immediately invalidates the old one.</div>
+Generating a new token immediately invalidates the old one.
+<div style="margin-top:12px"><strong>Phone?</strong> Open zenX Store Manager Mobile → Stores → <em>Scan QR code</em> and point it here — store URL and token fill in for you.<br>
+<span id="zenxSmQr" style="display:inline-block;background:#fff;padding:8px;margin-top:8px"></span></div>
+<script><?php readfile(__DIR__ . '/qrcode.js'); ?></script>
+<script>
+(function () {
+  var payload = 'zenxsm://connect?url=' + encodeURIComponent(<?php echo json_encode(defined('HTTPS_SERVER') ? HTTPS_SERVER : ''); ?>)
+    + '&token=' + encodeURIComponent(<?php echo json_encode($newToken); ?>);
+  var qr = qrcode(0, 'M'); qr.addData(payload); qr.make();
+  document.getElementById('zenxSmQr').innerHTML = qr.createSvgTag(5, 8);
+})();
+</script></div>
 <?php } ?>
 <form method="post" style="display:inline"><?php echo $tokenField; ?>
 <button class="btn btn-primary" name="zenx_sm_action" value="generate">Generate new access token</button></form>
