@@ -356,6 +356,7 @@ function viewConnect() {
 /* ---------------- Sheets (detail) ---------------- */
 function sheet(html) { const s = $('#sheet');
   s.innerHTML = `<div class="panel">${html}</div>`; s.classList.remove('hidden');
+  s.querySelectorAll('[data-close-sheet]').forEach(b => b.onclick = () => closeSheet());
   s.onclick = e => { if (e.target === s) closeSheet(); }; }
 function closeSheet() { stopScan(); $('#sheet').classList.add('hidden'); $('#sheet').innerHTML = ''; }
 const addrHtml = a => a ? `<p style="margin:4px 0">${esc(a.name)}${a.company ? '<br>' + esc(a.company) : ''}<br>${esc(a.street_address)}${a.suburb ? '<br>' + esc(a.suburb) : ''}<br>${esc(a.city)}, ${esc(a.state)} ${esc(a.postcode)}<br>${esc(a.country)}</p>` : '';
@@ -373,7 +374,7 @@ function openEmailCompose({ to, name, orderId, statusName }) {
       body: `Hi ${name || ''},\n\nA shipping update on your order${orderId ? ' #' + orderId : ''}:\n\n\n\nReply to this email if you have any questions.\n\nThank you,\n${store}` },
     blank: { label: 'Blank message', subject: orderId ? `About your order #${orderId}` : '', body: `Hi ${name || ''},\n\n\n\nThank you,\n${store}` }
   };
-  sheet(`<div class="row"><h2 style="margin:0">✉️ Email customer</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+  sheet(`<div class="row"><h2 style="margin:0">✉️ Email customer</h2><button class="btn ghost" data-close-sheet="1">Close</button></div>
   <label>Template</label>
   <select id="emTemplate">${Object.entries(templates).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select>
   <label>To</label><input id="emTo" type="email" value="${esc(to || '')}" placeholder="customer@email.com">
@@ -427,7 +428,7 @@ async function openOrder(id) {
       } else if (!l.available) labelsHtml = '<p class="mut small">zenX Shipping Labels is not installed on this store.</p>';
     } catch {}
     const statuses = data?.statuses?.length ? data.statuses : window.ZENX_DEMO.statuses;
-    sheet(`<div class="row"><h2 style="margin:0">Order #${id}</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+    sheet(`<div class="row"><h2 style="margin:0">Order #${id}</h2><button class="btn ghost" data-close-sheet="1">Close</button></div>
     <p>${statusPill(o.status_name)} <span class="mut">${esc(String(o.date_purchased || '').slice(0, 16))} · ${esc(o.payment_method || '')} · ${esc(o.shipping_method || '')}</span></p>
     <h3>Items</h3><table>${(d.products || []).map(p =>
       `<tr><td>${esc(p.products_name)}<br><small class="mut">${esc(p.products_model)}${(p.attributes || []).map(a => ' · ' + esc(a.products_options || a.name || '') + ': ' + esc(a.products_options_values || a.value || '')).join('')}</small></td>
@@ -472,13 +473,13 @@ async function openOrder(id) {
         closeSheet(); refresh();
       } catch (e) { toast('Failed: ' + e.message); }
     };
-  } catch (e) { sheet(`<p>Could not load order: ${esc(e.message)}</p><button class="btn block" onclick="closeSheet()">Close</button>`); }
+  } catch (e) { sheet(`<p>Could not load order: ${esc(e.message)}</p><button class="btn block" data-close-sheet="1">Close</button>`); }
 }
 function openCustomer(id) {
   const c = data.customers.find(x => x.id === id); if (!c) return;
   const mine = data.orders.filter(o => o.customers_id === id);
   const spent = mine.reduce((a, o) => a + o.total, 0);
-  sheet(`<div class="row"><h2 style="margin:0">${esc(c.firstname + ' ' + c.lastname)}</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+  sheet(`<div class="row"><h2 style="margin:0">${esc(c.firstname + ' ' + c.lastname)}</h2><button class="btn ghost" data-close-sheet="1">Close</button></div>
   <p class="mut">Customer #${c.id}${c.created ? ' · since ' + esc(String(c.created).slice(0, 10)) : ''} · ${mine.length} recent orders · ${money(spent)}</p>
   <p>${c.telephone ? `<a class="btn ghost" href="tel:${esc(c.telephone)}">📞 ${esc(c.telephone)}</a> ` : ''}
      <button class="btn" id="emailCustomerBtn2">✉️ Email Customer</button></p>
@@ -494,7 +495,7 @@ function openCustomer(id) {
 }
 function openProduct(p) {
   const img = p.image && active() ? active().url.replace(/\/?$/, '/') + 'images/' + p.image : '';
-  sheet(`<div class="row"><h2 style="margin:0">${esc(p.name)}</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+  sheet(`<div class="row"><h2 style="margin:0">${esc(p.name)}</h2><button class="btn ghost" data-close-sheet="1">Close</button></div>
   ${img ? `<img class="thumb" style="width:120px;height:120px" src="${esc(img)}" alt="">` : ''}
   <table>
     <tr><td class="mut">Model / SKU</td><td>${esc(p.model)}</td></tr>
@@ -547,7 +548,7 @@ function stopScan() {
   if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; }
 }
 async function openScanner() {
-  sheet(`<div class="row"><h2 style="margin:0">Scan barcode</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+  sheet(`<div class="row"><h2 style="margin:0">Scan barcode</h2><button class="btn ghost" data-close-sheet="1">Close</button></div>
   <video class="scan" id="scanVideo" playsinline muted autoplay></video>
   <p class="mut" id="scanMsg">Point the camera at a barcode…</p>
   <label>Or type it</label>
@@ -591,7 +592,7 @@ async function rearCameraStream() {
   return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
 }
 async function openQrScanner() {
-  sheet(`<div class="row"><h2 style="margin:0">Scan connect QR</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
+  sheet(`<div class="row"><h2 style="margin:0">Scan connect QR</h2><button class="btn ghost" data-close-sheet="1">Close</button></div>
   <video class="scan" id="scanVideo" playsinline muted autoplay></video>
   <p class="mut" id="scanMsg">In your store admin: Tools → zenX Store Manager → Generate token, then point the camera at the QR code…</p>`);
   if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
