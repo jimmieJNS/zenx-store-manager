@@ -1291,6 +1291,7 @@ function treeNodeHtml(node, depth, flatLabel, ancestors) {
       <button data-act="add" data-id="${esc(node.id)}" title="Add subcategory">＋</button>
       <button data-act="rename" data-id="${esc(node.id)}" title="Rename">✎</button>
       <button data-act="toggle" data-id="${esc(node.id)}" title="Activate / deactivate">⏻</button>
+      <button data-act="delete" data-id="${esc(node.id)}" title="Delete category (must be empty)">🗑</button>
     </span></div>`;
   if (hasKids && expanded && !flatLabel)
     html += `<div class="tchildren">${node.children.map(k => treeNodeHtml(k, depth + 1, null, ancestors)).join('')}</div>`;
@@ -1372,6 +1373,21 @@ function toggleCategory(id) {
   markCategoryPending(cat);
   status(`Category “${cat.name}” ${cat.status ? 'activated' : 'deactivated'} locally. Push categories to save.`);
 }
+async function deleteCategory(id) {
+  const cat = state.categories.find(c => String(c.id) === String(id));
+  if (!cat) return;
+  if (state.categories.some(c => String(c.parent_id) === String(id)))
+    return status(`“${cat.name}” has subcategories — delete or move them first.`);
+  if (!confirm(`Delete category “${cat.name}”${state.demo ? ' from demo data' : ' from the store'}? It must have no products. This cannot be undone.`)) return;
+  if (!state.demo) {
+    const r = await api('delete', { method: 'POST', body: { dataset: 'categories', ids: [id] } });
+    if (r.errors && r.errors.length) return status('Delete failed: ' + r.errors.join('; '));
+  }
+  state.categories = state.categories.filter(c => String(c.id) !== String(id));
+  if (String(treeSelected) === String(id)) treeSelected = null;
+  renderAll(); saveCache();
+  status(`Deleted category “${cat.name}”.`);
+}
 function assignProductToCategory(productId, categoryId) {
   const p = state.products.find(x => String(x.id) === String(productId));
   const cat = state.categories.find(c => String(c.id) === String(categoryId));
@@ -1435,6 +1451,7 @@ function wireTree() {
       if (act.dataset.act === 'add') addSubcategory(id).catch(err => status('Failed: ' + err.message));
       else if (act.dataset.act === 'rename') renameCategory(id);
       else if (act.dataset.act === 'toggle') toggleCategory(id);
+      else if (act.dataset.act === 'delete') deleteCategory(id).catch(err => status('Failed: ' + err.message));
       return;
     }
     const node = e.target.closest('.tnode');
@@ -1450,10 +1467,11 @@ function wireTree() {
     if (!node || !node.dataset.catId || node.dataset.catId === '__orphans__') return;
     e.preventDefault();
     const cat = state.categories.find(c => String(c.id) === node.dataset.catId);
-    const choice = prompt(`Category “${cat ? cat.name : ''}”\n1 = Add subcategory\n2 = Rename\n3 = Activate/deactivate`, '1');
+    const choice = prompt(`Category “${cat ? cat.name : ''}”\n1 = Add subcategory\n2 = Rename\n3 = Activate/deactivate\n4 = Delete (must be empty)`, '1');
     if (choice === '1') addSubcategory(node.dataset.catId).catch(err => status('Failed: ' + err.message));
     else if (choice === '2') renameCategory(node.dataset.catId);
     else if (choice === '3') toggleCategory(node.dataset.catId);
+    else if (choice === '4') deleteCategory(node.dataset.catId).catch(err => status('Failed: ' + err.message));
   });
   el.addEventListener('dragstart', e => {
     const node = e.target.closest('.tnode');

@@ -1557,6 +1557,21 @@ class JnsStoreManager
                     case 'languages':
                     case 'tax_rates':
                     case 'geo_zones':
+                    case 'categories':
+                        if (!$this->exists(TABLE_CATEGORIES, 'categories_id', $id)) {
+                            throw new InvalidArgumentException("Category $id not found");
+                        }
+                        if ($this->exists(TABLE_CATEGORIES, 'parent_id', $id)) {
+                            throw new InvalidArgumentException("Category $id has subcategories — delete or move them first");
+                        }
+                        if ($this->exists(TABLE_PRODUCTS_TO_CATEGORIES, 'categories_id', $id)) {
+                            throw new InvalidArgumentException("Category $id has products — move them out first");
+                        }
+                        $db->Execute("DELETE FROM " . TABLE_CATEGORIES_DESCRIPTION . " WHERE categories_id=$id");
+                        $meta = $this->tbl('TABLE_METATAGS_CATEGORIES_DESCRIPTION', 'meta_tags_categories_description');
+                        if ($this->tableExists($meta)) $db->Execute("DELETE FROM $meta WHERE categories_id=$id");
+                        $db->Execute("DELETE FROM " . TABLE_CATEGORIES . " WHERE categories_id=$id");
+                        break;
                     case 'customers':
                         $this->deleteGenericDataset($dataset, $id);
                         break;
