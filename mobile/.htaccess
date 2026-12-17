@@ -1,0 +1,3 @@
+<FilesMatch "^(index\.html|sw\.js|app\.js)$">
+  Header set Cache-Control "no-cache, no-store, must-revalidate"
+</FilesMatch>
