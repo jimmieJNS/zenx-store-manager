@@ -108,7 +108,8 @@ button[data-tab].locked .ric::after{content:" 🔒";font-size:11px}
 .toolbar .grow,#search{flex:1;min-width:200px}
 .bulk{background:#fff;border:1px solid #d4deea;border-radius:10px;padding:9px 12px}
 .bulk input{width:90px}
-.gridwrap{background:#fff;border:1px solid #d4deea;border-radius:10px;overflow:auto;max-height:calc(100vh - 390px)}
+#main>section{min-width:0;max-width:100%}
+.gridwrap{background:#fff;border:1px solid #d4deea;border-radius:10px;overflow:auto;max-width:100%;max-height:calc(100vh - 390px)}
 .gridwrap.tall{max-height:calc(100vh - 410px)}
 .gridwrap.short{max-height:340px}
 table{border-collapse:collapse;width:100%;white-space:nowrap}
