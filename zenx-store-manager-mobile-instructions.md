@@ -11,9 +11,10 @@ phone, tap **Try demo data** to click through with sample data, or
 **Connect a store** and enter:
 
 - Store URL: `https://staging.jnsflooringandsupplies.com`
-- Access token: the same Store Manager token the desktop app uses
-  (admin → Tools → zenX Store Manager → Generate access token; generating
-  a new one invalidates the old one everywhere).
+- Access token: this phone's own named Store Manager token (admin →
+  Tools → zenX Store Manager → name it e.g. "Gina phone" → Generate
+  token, then scan the QR code it shows). Adding a token never
+  disconnects the desktop or other phones.
 
 ## Install on your home screen
 
@@ -49,10 +50,11 @@ offline from the last pulled data (with a stale-data banner).
 
 - The access token is stored only on the phone (browser local storage)
   and sent only to your store over HTTPS. Anyone with the token can
-  manage the store: keep the phone locked, and if it is lost,
-  regenerate/revoke the token in admin → Tools → zenX Store Manager.
-- Requires the zenX Store Manager plugin on the store (same plugin and
-  token as the desktop app). Product/barcode search needs the updated
+  manage the store: keep the phone locked, and if it is lost, revoke
+  that phone's token in admin → Tools → zenX Store Manager (other
+  devices keep working).
+- Requires the zenX Store Manager plugin on the store (same plugin as
+  the desktop app; each device gets its own named token). Product/barcode search needs the updated
   plugin with the `product_search` endpoint.
 
 ## Hosting it for your real store

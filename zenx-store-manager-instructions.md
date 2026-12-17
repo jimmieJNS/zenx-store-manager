@@ -7,10 +7,12 @@ until you press Push.
 
 ## Install
 1. Zen Cart admin → Plugins → Plugin Manager → upload/install
-   `zenX-Store-Manager-Plugin-v3.2.0.zip` (encapsulated
-   `JnsStoreManager/v3.2.0/`). Upgrading keeps your token and enabled state.
-2. Tools → zenX Store Manager → Generate access token (shown once).
-   Regenerating a token invalidates the old one.
+   `zenX-Store-Manager-Plugin-v3.3.0.zip` (encapsulated
+   `JnsStoreManager/v3.3.0/`). Upgrading keeps your token and enabled state.
+2. Tools → zenX Store Manager → name a token (one per device/person,
+   e.g. "Jimmie desktop", "Gina phone") → Generate token (shown once,
+   with a QR code for phones). Adding a token never disconnects the
+   others; each token can be renamed or revoked on its own.
 3. Run the app (no install): Windows
    `zenX-Store-Manager-3.2.1-portable.exe` (unsigned, so
    SmartScreen/Avast may warn: More info → Run anyway), or Linux
@@ -133,10 +135,11 @@ Needs Zen Books installed on the store.
   or use the `.tar.gz` build (no FUSE needed).
 - **Windows SmartScreen/Avast warning**: the exe is unsigned —
   More info → Run anyway.
-- **"Not authorized" after generating a token**: generating a new
-  token invalidates the old one; paste the newest token.
+- **"Not authorized"**: that device's token was revoked, or the API is
+  disabled. Check Tools → zenX Store Manager — generate that device its
+  own named token; other devices keep working.
 - **New views say plugin too old**: update the companion plugin to
-  v3.2.0 in Plugin Manager (token is kept).
+  v3.3.0 in Plugin Manager (tokens are kept).
 - In-app **Help / FAQ** (Links tab or title-bar Help) covers all of
   this offline.
 
@@ -145,5 +148,5 @@ zenX Store Manager Mobile is a free installable PWA (no trial, no popup)
 for orders, customers, product/barcode lookup, reports and multi-store
 switching. Host the `zenx-mobile/` folder on your store over HTTPS
 (e.g. `https://yourstore.com/zenx-mobile/`), open it on your phone,
-Add to Home Screen, and connect with the same store URL + access token
-as the desktop app. See `zenx-store-manager-mobile-instructions.md`.
+Add to Home Screen, and connect with the store URL + that phone's own
+named access token (scan the QR code shown when you generate it). See `zenx-store-manager-mobile-instructions.md`.
