@@ -548,7 +548,7 @@ function stopScan() {
 }
 async function openScanner() {
   sheet(`<div class="row"><h2 style="margin:0">Scan barcode</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
-  <video class="scan" id="scanVideo" playsinline muted></video>
+  <video class="scan" id="scanVideo" playsinline muted autoplay></video>
   <p class="mut" id="scanMsg">Point the camera at a barcode…</p>
   <label>Or type it</label>
   <div class="row" style="align-items:stretch;gap:8px">
@@ -562,8 +562,11 @@ async function openScanner() {
     return;
   }
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-    const video = $('#scanVideo'); video.srcObject = scanStream; await video.play();
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    const video = $('#scanVideo'); video.srcObject = scanStream;
+    await video.play().catch(() => {});
+    setTimeout(() => { if (video && !video.videoWidth && $('#scanMsg'))
+      $('#scanMsg').textContent = 'Camera is not showing a picture. Tap Allow if asked, close other camera apps, then Close and try again.'; }, 3500);
     const detector = new BarcodeDetector();
     scanTimer = setInterval(async () => {
       try {
@@ -578,15 +581,18 @@ async function openScanner() {
 
 async function openQrScanner() {
   sheet(`<div class="row"><h2 style="margin:0">Scan connect QR</h2><button class="btn ghost" onclick="closeSheet()">Close</button></div>
-  <video class="scan" id="scanVideo" playsinline muted></video>
+  <video class="scan" id="scanVideo" playsinline muted autoplay></video>
   <p class="mut" id="scanMsg">In your store admin: Tools → zenX Store Manager → Generate token, then point the camera at the QR code…</p>`);
   if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
     $('#scanMsg').textContent = 'Camera scanning is not supported in this browser (needs Chrome/Android or a recent Safari over HTTPS). Paste the token instead.';
     return;
   }
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-    const video = $('#scanVideo'); video.srcObject = scanStream; await video.play();
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    const video = $('#scanVideo'); video.srcObject = scanStream;
+    await video.play().catch(() => {});
+    setTimeout(() => { if (video && !video.videoWidth && $('#scanMsg'))
+      $('#scanMsg').textContent = 'Camera is not showing a picture. Tap Allow if asked, close other camera apps, then Close and try again.'; }, 3500);
     const detector = new BarcodeDetector({ formats: ['qr_code'] });
     scanTimer = setInterval(async () => {
       try {
