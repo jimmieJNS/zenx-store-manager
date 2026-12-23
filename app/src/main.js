@@ -14,7 +14,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1180, minHeight: 700,
     backgroundColor: '#0f2745', autoHideMenuBar: true, show: !RUN_SCHEDULED,
-    title: 'zenX Store Manager',
+    title: 'zenX Store Manager', icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
   });
   win.loadFile(path.join(__dirname, 'index.html'), RUN_SCHEDULED ? { query: { runScheduled: '1' } } : undefined);
@@ -95,19 +95,28 @@ ipcMain.handle('profile:load', () => {
   } catch { return {}; }
 });
 ipcMain.handle('profile:save', (_e, p) => {
-  const out = { storeUrl: p.storeUrl || '' };
+  const out = { storeUrl: p.storeUrl || '', allowInsecureCert: !!p.allowInsecureCert };
   if (p.token && safeStorage.isEncryptionAvailable()) out.tokenEnc = safeStorage.encryptString(p.token).toString('base64');
   fs.mkdirSync(path.dirname(profilePath()), { recursive: true });
   fs.writeFileSync(profilePath(), JSON.stringify(out), { mode: 0o600 });
   return true;
 });
 
-function apiRequest({ storeUrl, token, action, method = 'GET', body = null, query = {} }) {
+function isLocalHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.lan') ||
+      h.endsWith('.home') || h.endsWith('.internal') || !h.includes('.')) return true;
+  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (m) { const a = +m[1], b = +m[2];
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254); }
+  return /^(fe[89ab]|f[cd])/.test(h); // link-local / unique-local IPv6
+}
+function apiRequest({ storeUrl, token, action, method = 'GET', body = null, query = {}, allowInsecureCert = false }) {
   return new Promise((resolve, reject) => {
     let base;
     try { base = new URL(storeUrl); } catch { return reject(new Error('Enter a valid store URL, like https://yourstore.com')); }
-    if (base.protocol !== 'https:' && base.hostname !== 'localhost' && base.hostname !== '127.0.0.1')
-      return reject(new Error('Use HTTPS for the store URL so the access token stays private.'));
+    if (base.protocol !== 'https:' && !(base.protocol === 'http:' && isLocalHost(base.hostname)))
+      return reject(new Error('Use HTTPS for the store URL so the access token stays private. Plain http is allowed only for a local test box (localhost, .local, or a private LAN address).'));
     const url = new URL('index.php', base.href.endsWith('/') ? base.href : base.href + '/');
     url.searchParams.set('main_page', 'zenx_store_manager_api');
     // sm_action, not action: Zen Cart treats ?action= as a cart action
@@ -117,6 +126,10 @@ function apiRequest({ storeUrl, token, action, method = 'GET', body = null, quer
     const payload = body ? JSON.stringify(body) : null;
     const req = (url.protocol === 'https:' ? https : http).request(url, {
       method, timeout: 120000,
+      // Opt-in only (checkbox at the top): home/test boxes often use a
+      // self-signed cert or an incomplete chain ("unable to verify the
+      // first certificate"). Never relax this for a live store by default.
+      ...(url.protocol === 'https:' && allowInsecureCert ? { rejectUnauthorized: false } : {}),
       headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json',
         ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) }
     }, res => {
@@ -129,7 +142,11 @@ function apiRequest({ storeUrl, token, action, method = 'GET', body = null, quer
       });
     });
     req.on('timeout', () => req.destroy(new Error('Store took too long to answer.')));
-    req.on('error', reject);
+    req.on('error', err => {
+      if (/certificate|self.signed|unable to verify|CERT/i.test(String(err && (err.code + ' ' + err.message))))
+        return reject(new Error('Certificate problem (' + err.message + '). If this is your home/test box with a self-signed certificate, tick "Local / self-signed certificate" at the top of the window and Connect again. Do not tick it for a live store.'));
+      reject(err);
+    });
     if (payload) req.write(payload);
     req.end();
   });
@@ -227,7 +244,7 @@ ipcMain.handle('profiles:load', () => {
   try {
     const p = JSON.parse(fs.readFileSync(profilesPath(), 'utf8'));
     const profiles = (p.profiles || []).map(pr => {
-      const out = { name: pr.name || '', storeUrl: pr.storeUrl || '', token: '' };
+      const out = { name: pr.name || '', storeUrl: pr.storeUrl || '', token: '', allowInsecureCert: !!pr.allowInsecureCert };
       if (pr.tokenEnc && safeStorage.isEncryptionAvailable())
         out.token = safeStorage.decryptString(Buffer.from(pr.tokenEnc, 'base64'));
       return out;
@@ -239,7 +256,7 @@ ipcMain.handle('profiles:save', (_e, profiles) => {
   const encrypted = safeStorage.isEncryptionAvailable();
   if (!encrypted) return { encrypted: false }; // renderer falls back to local storage with a warning
   const out = { profiles: (profiles || []).map(pr => ({
-    name: pr.name || '', storeUrl: pr.storeUrl || '',
+    name: pr.name || '', storeUrl: pr.storeUrl || '', allowInsecureCert: !!pr.allowInsecureCert,
     tokenEnc: pr.token ? safeStorage.encryptString(pr.token).toString('base64') : ''
   })) };
   fs.mkdirSync(path.dirname(profilesPath()), { recursive: true });

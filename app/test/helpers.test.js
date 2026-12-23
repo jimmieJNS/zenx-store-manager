@@ -122,4 +122,37 @@ assert.strictEqual(H.coerceFieldValue('varchar(64)', '101-SK'), '101-SK');
 assert.strictEqual(H.coerceFieldValue('datetime', '', true), null);
 assert.strictEqual(H.coerceFieldValue('int(11)', 'junk'), 0);
 
-console.log('helpers tests passed (tree counts/cycles/5k, resize math, upload planning, view layout, field kinds)');
+// ---- installed-plugin classification (House Credit was "core module") ----
+assert.strictEqual(H.classifyPluginModule('jns_house_credit', 'payment'), 'zenX');
+assert.strictEqual(H.classifyPluginModule('zenx_check', 'payment'), 'zenX');
+assert.strictEqual(H.classifyPluginModule('zenxeliteshipper', 'shipping'), 'zenX');
+assert.strictEqual(H.classifyPluginModule('ot_zenx_store_credit', 'order_total'), 'zenX');
+assert.strictEqual(H.classifyPluginModule('flat', 'shipping'), 'core-module');
+assert.strictEqual(H.classifyPluginModule('freeoptions', 'shipping'), 'core-module');
+assert.strictEqual(H.classifyPluginModule('ot_coupon', 'order_total'), 'core-module');
+assert.strictEqual(H.classifyPluginModule('ot_group_pricing', 'order_total'), 'core-module');
+assert.strictEqual(H.classifyPluginModule('ot_shipping', 'order_total'), 'core-module');
+assert.strictEqual(H.classifyPluginModule('ot_paymentmodulefee', 'order_total'), 'third-party');
+assert.strictEqual(H.classifyPluginModule('paypalr', 'payment'), 'third-party');
+assert.strictEqual(H.classifyPluginModule('posinstorecard', 'payment'), 'third-party');
+assert.strictEqual(H.classifyPluginModule('zelle', 'payment'), 'third-party');
+assert.strictEqual(H.pluginModuleDisplayName('jns_house_credit', 'zenX'), 'zenX House Credit');
+assert.strictEqual(H.pluginModuleDisplayName('ot_coupon', 'core-module'), 'Coupon');
+// Old-server list: everything non-zenX labelled core-module gets fixed;
+// a server zenX verdict (ot_insurance ships in ZenxShipping) is trusted.
+const norm = H.normalizePluginList([
+  { id: 'jns_house_credit', name: 'Jns House Credit', type: 'core-module', source: 'payment', status: 1 },
+  { id: 'ot_insurance', name: 'zenX Insurance', type: 'zenX', source: 'order_total', status: 1 },
+  { id: 'ot_paymentmodulefee', name: 'Ot Paymentmodulefee', type: 'core-module', source: 'order_total', status: 1 },
+  { id: 'flat', name: 'Flat', type: 'core-module', source: 'shipping', status: 1 },
+  { id: 'JnsChecks', name: 'Zen Books', type: 'third-party', source: 'plugin_control', author: 'JNS', status: 1 }
+]);
+assert.deepStrictEqual(norm.map(p => [p.id, p.name, p.type]), [
+  ['jns_house_credit', 'zenX House Credit', 'zenX'],
+  ['ot_insurance', 'zenX Insurance', 'zenX'],
+  ['ot_paymentmodulefee', 'Paymentmodulefee', 'third-party'],
+  ['flat', 'Flat', 'core-module'],
+  ['ZenxChecks', 'Zen Books', 'zenX']
+]);
+
+console.log('helpers tests passed (tree counts/cycles/5k, resize math, upload planning, view layout, field kinds, plugin classification)');

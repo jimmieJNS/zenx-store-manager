@@ -2,6 +2,8 @@
 html,body{height:100%}
 body{margin:0;font:13px "Segoe UI",system-ui,sans-serif;background:#eef2f7;color:#16283f;display:flex;flex-direction:column;overflow:hidden}
 input,select,button,textarea{font:inherit;padding:6px 9px;border:1px solid #b9c6d6;border-radius:6px;background:#fff;color:#16283f}
+select{color-scheme:light}
+select option{background:#fff;color:#16283f}
 button{cursor:pointer}button:hover{background:#e8f0fa}
 button.primary{background:#f5a623;border-color:#d98e10;color:#231600;font-weight:700}
 button.primary:hover{background:#ffb63e}
@@ -16,8 +18,10 @@ button:disabled{opacity:.45;cursor:default}
 .brand-text{display:flex;flex-direction:column;line-height:1.15}
 h1{margin:0;font-size:16px;white-space:nowrap}
 #storeLabel{font-size:12px;opacity:.85;white-space:nowrap}
-.connect{display:flex;gap:8px;flex:1;min-width:320px}
+.connect{display:flex;gap:8px;flex:1;min-width:320px;align-items:center;flex-wrap:wrap}
 .connect input{flex:1;min-width:0}
+.connect .insecure-cert{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap;cursor:pointer}
+.connect .insecure-cert input{flex:none}
 #changedBadge{font-weight:700;color:#ffd27a;white-space:nowrap}
 #editionBadge{font-weight:800;border-radius:999px;padding:3px 12px;background:#5b718c;color:#fff;white-space:nowrap;font-size:12px}
 #editionBadge.pro{background:#f5a623;color:#231600}
@@ -127,6 +131,12 @@ td input:focus,td select:focus{border-color:#1f6fb2;background:#fff;outline:none
 td input[type=checkbox]{width:auto;min-width:0}
 td input:disabled{color:#8a97a8;background:#f0f3f7}
 td.name input{min-width:280px}td.model input{min-width:110px}td.wide input{min-width:240px}
+/* Barcodes are 12-14 digits: never squeeze them into the generic 64px cell
+   (that showed only the first ~7 digits, e.g. 7866957 for 786695201013). */
+th.barcode,td.barcode{min-width:168px}
+td.barcode input{min-width:156px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.02em}
+.theme-pick{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.theme-pick select{padding:5px 6px}
 td.desc{white-space:normal;min-width:240px;color:#52657c}
 .num{text-align:right}
 .thumb{width:44px;height:34px;object-fit:cover;border-radius:5px;border:1px solid #d4deea;background:#f4f7fb;display:block}
@@ -137,6 +147,20 @@ h2.section{font-size:16px;margin:18px 0 8px;color:#17365d}
 h2.section:first-child{margin-top:0}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 .chip{background:#dcebfb;border:1px solid #b9d2ee;color:#17365d;border-radius:999px;padding:3px 11px;font-weight:600}
+.chips{align-items:center}
+.chips-label{font-weight:700;color:#52657c;margin:0 2px 0 8px}
+.chips-label:first-child{margin-left:0}
+.chip-on{background:#d9f2e2;border-color:#9fd4b2;color:#14532d}
+.chip-off{background:#eef2f7;border-color:#d4deea;color:#71839a}
+.chip-api{font-family:ui-monospace,Consolas,monospace;font-size:11px;font-weight:500;padding:2px 8px}
+.api-caps{flex-basis:100%;margin-top:2px}
+.api-caps summary{cursor:pointer;font-weight:700;color:#1f6fb2}
+.api-chip-grid{margin:8px 0 2px}
+body[data-theme="dark"] .chip{background:#243140;border-color:#3a4a5e;color:#dbe7f5}
+body[data-theme="dark"] .chip-on{background:#173a26;border-color:#2c6b45;color:#b9ecd0}
+body[data-theme="dark"] .chip-off{background:#1d2632;border-color:#2c3a4a;color:#8fa3ba}
+body[data-theme="dark"] .chips-label{color:#8fa3ba}
+body[data-theme="dark"] .api-caps summary{color:#7db8e8}
 button.chip{cursor:pointer}button.chip.active{background:#17365d;color:#fff}
 .addform{background:#fff;border:1px solid #d4deea;border-radius:10px;padding:10px 12px;margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:end}
 .addform label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#52657c}
@@ -154,8 +178,8 @@ button.chip{cursor:pointer}button.chip.active{background:#17365d;color:#fff}
 .reportgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px}
 .reportbox h3{margin:0 0 6px;color:#17365d;font-size:15px}
 .reportbox .gridwrap{max-height:300px}
-.warn{background:#fbeaea;border:1px solid #e3b3b3;border-radius:10px;padding:10px 12px;margin-bottom:10px}
-.notice{background:#fff7e6;border:1px solid #ecd9ac;border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.warn{background:#fbeaea;color:#5b1a1a;border:1px solid #e3b3b3;border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.notice{background:#fff7e6;color:#5b4300;border:1px solid #ecd9ac;border-radius:10px;padding:10px 12px;margin-bottom:10px}
 .lock-panel{background:#fff;border:2px dashed #e8c87a;border-radius:14px;padding:36px;text-align:center;max-width:560px;margin:48px auto}
 .lock-panel .big{font-size:44px}
 .lock-panel h2{color:#17365d;margin:8px 0}
@@ -259,6 +283,8 @@ body[data-theme="light"] #statusbar{background:#e8e8e4;color:#333}
 body[data-theme="light"] #sbStore{color:#111}
 body[data-theme="dark"]{background:#141a22;color:#dbe4ef}
 body[data-theme="dark"] input,body[data-theme="dark"] select,body[data-theme="dark"] textarea{background:#1d2632;color:#e6eef7;border-color:#3a4a5e}
+body[data-theme="dark"] select{color-scheme:dark}
+body[data-theme="dark"] select option{background:#1d2632;color:#e6eef7}
 body[data-theme="dark"] button{background:#243140;color:#e6eef7;border-color:#3a4a5e}
 body[data-theme="dark"] button:hover{background:#2d3d50}
 body[data-theme="dark"] button.primary{background:#f5a623;color:#231600;border-color:#d98e10}
@@ -280,6 +306,9 @@ body[data-theme="dark"] tr.changed{background:#4a3a12}
 body[data-theme="dark"] .view-head h2,body[data-theme="dark"] h2.section,body[data-theme="dark"] .reportbox h3,
 body[data-theme="dark"] .card .v,body[data-theme="dark"] details.faq summary,body[data-theme="dark"] .ad-body h2{color:#f0c46a}
 body[data-theme="dark"] .muted,body[data-theme="dark"] .hint{color:#93a5ba}
+body[data-theme="dark"] .warn{background:#3d1f24;color:#ffd9d9;border-color:#8a4a52}
+body[data-theme="dark"] .notice{background:#3a2f14;color:#ffe9b0;border-color:#8a6d2f}
+body[data-theme="dark"] .warn b,body[data-theme="dark"] .warn strong,body[data-theme="dark"] .notice b,body[data-theme="dark"] .notice strong{color:#fff}
 body[data-theme="dark"] .tnode.selected{background:#2d3d50;color:#fff}
 body[data-theme="dark"] #ribbonMenu{background:#1d2632;border-color:#3a4a5e}
 body[data-theme="dark"] #ribbonMenu button:hover{background:#2d3d50}

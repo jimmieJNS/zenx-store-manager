@@ -197,7 +197,69 @@
     return String(raw ?? '');
   }
 
+  // ---- installed-plugin classification (mirrors the Store Manager
+  // plugin API v3.4.11; applied app-side too so lists from older
+  // plugins / cache still label correctly) ----
+  // Only stock Zen Cart module codes are core. zenx_/jns_ codes (incl.
+  // _zenx_ infix like ot_zenx_store_credit, and legacy jns_ codes like
+  // jns_house_credit) are zenX; any other installed module code is
+  // third-party, never core just for being in MODULE_*_INSTALLED.
+  const CORE_MODULES = {
+    shipping: ['flat', 'freeoptions', 'freeshipper', 'item', 'perweightunit',
+      'storepickup', 'table', 'ups', 'usps', 'zones'],
+    payment: ['authorizenet', 'authorizenet_aim', 'authorizenet_echeck',
+      'cod', 'freecharger', 'linkpoint_api', 'moneyorder', 'paypal',
+      'paypalwpp', 'paypaldp', 'square'],
+    order_total: ['ot_cod_fee', 'ot_coupon', 'ot_group_pricing', 'ot_gv',
+      'ot_loworderfee', 'ot_shipping', 'ot_subtotal', 'ot_tax', 'ot_total']
+  };
+  function classifyPluginModule(code, kind) {
+    const c = String(code || '').trim().toLowerCase().replace(/\.php$/, '');
+    if (/(^|_)(zenx|jns)(_|$)/.test(c) || /^(zenx|jns)[a-z]/.test(c)) return 'zenX';
+    if ((CORE_MODULES[kind] || []).includes(c)) return 'core-module';
+    return 'third-party';
+  }
+  // jns_house_credit -> "zenX House Credit", ot_coupon -> "Coupon".
+  // Admin label only; customer-facing module titles are untouched.
+  function pluginModuleDisplayName(code, type) {
+    let name = String(code || '').trim().toLowerCase().replace(/\.php$/, '');
+    name = name.replace(/^ot_/, '').replace(/^(zenx|jns)_?/, '');
+    name = name.replace(/[_-]+/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase());
+    if (type === 'zenX' && !/^zenx\b/i.test(name)) name = 'zenX ' + name;
+    return name;
+  }
+  function normalizePluginList(items) {
+    return (items || []).map(p => {
+      const q = { ...p };
+      // Cached lists from before the Jns->Zenx rename: show current keys.
+      if (/^Jns[A-Z]/.test(String(q.id || ''))) q.id = 'Zenx' + String(q.id).slice(3);
+      if (q.author === 'JNS Flooring' || q.author === 'JNS') q.author = 'zenX';
+      const kind = ['shipping', 'payment', 'order_total'].includes(q.source) ? q.source : null;
+      if (kind) {
+        // Module row: trust a server zenX/third-party verdict (the
+        // plugin can see which plugin folder ships the module file,
+        // e.g. ot_insurance in ZenxShipping); fix the old blanket
+        // "core-module" label and any missing type from the code.
+        if (!q.type || q.type === 'core-module') {
+          q.type = classifyPluginModule(q.id, kind);
+        }
+        const rawName = String(q.id || '').replace(/[_-]+/g, ' ')
+          .replace(/\b\w/g, ch => ch.toUpperCase());
+        if (!q.name || q.name === rawName) {
+          q.name = pluginModuleDisplayName(q.id, q.type);
+        }
+      } else if (q.type !== 'zenX' &&
+                 (/^(zenx|jns)/i.test(String(q.id || '')) ||
+                  /\b(zenx|jns)\b/i.test(String(q.name || '')) ||
+                  /(zenx|jns)/i.test(String(q.author || '')))) {
+        q.type = 'zenX';
+      }
+      return q;
+    });
+  }
+
   const api = { buildTree, fieldKind, coerceFieldValue, descendantIds, isDescendant, canReparent, recomputePaths, viewLayout,
-    calcResize, formatFromFilename, mimeForFormat, resizeFilename, planImageUpload };
+    calcResize, formatFromFilename, mimeForFormat, resizeFilename, planImageUpload,
+    classifyPluginModule, pluginModuleDisplayName, normalizePluginList };
   if (typeof module !== 'undefined') module.exports = api; else root.ZenxHelpers = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -20,6 +20,8 @@ const state = {
   modules: { shipping: { installed: [], items: [] }, payment: { installed: [], items: [] }, order_total: { installed: [], items: [] } },
   zones: [], zoneDetail: [], reports: null,
   books: null,                 // zenX Books payload (action=books) or null
+  melio: null,                 // zenX Melio Payouts payload (action=melio)
+  checkComposer: null,         // zenX Check Composer payload (action=check_composer)
   meta: { product_types: [], salemakers: [], languages: [], currencies: [], tax_classes: [],
     tax_rates: [], geo_zones: [], countries: [], order_statuses: [] },
   emailTemplates: [], adminUsers: [], adminProfiles: [], adminProfilePages: null,
@@ -40,6 +42,18 @@ function totalPending() {
   for (const k of Object.keys(state.pending)) n += state.pending[k].size;
   return n;
 }
+// Barcode arrives as `barcode` from plugin v3.4+; older caches/pulls may
+// carry products_barcode/upc/ean or no field at all. Normalize in one place
+// so the grid never shows a bare placeholder for a product that has one.
+function normalizeBarcodes(rows) {
+  for (const r of rows || [])
+    r.barcode = String(r.barcode ?? r.products_barcode ?? r.upc ?? r.products_upc ?? r.ean ?? r.products_ean ?? '');
+  return rows;
+}
+function cacheLacksBarcodes() {
+  return state.products.length > 0 && !state.demo &&
+    state.products.every(r => r.barcode === undefined && r.products_barcode === undefined);
+}
 
 // ---------- offline cache ----------
 function cachePayload(includeBig) {
@@ -50,7 +64,8 @@ function cachePayload(includeBig) {
     orders: state.orders, orderStatuses: state.orderStatuses, customers: state.customers,
     configuration: state.configuration, configGroups: state.configGroups,
     modules: state.modules, zones: state.zones, zoneDetail: state.zoneDetail,
-    reports: state.reports, books: state.books, meta: state.meta,
+    reports: state.reports, books: state.books, melio: state.melio,
+    checkComposer: state.checkComposer, meta: state.meta,
     emailTemplates: state.emailTemplates, adminUsers: state.adminUsers,
     adminProfiles: state.adminProfiles, adminProfilePages: state.adminProfilePages,
     diagnostics: state.diagnostics, compatibility: state.compatibility, logs: state.logs,
@@ -97,19 +112,24 @@ function loadCache() {
     if (!c) return;
     for (const k of ['products','categories','manufacturers','options','option_values','attributes','media',
       'coupons','specials','featured','orders','orderStatuses','customers','configuration','configGroups',
-      'modules','zones','zoneDetail','reports','books','plugins','pluginSummary','pluginFeatures','demo','storeName',
+      'modules','zones','zoneDetail','reports','books','melio','checkComposer','plugins','pluginSummary','pluginFeatures','demo','storeName',
       'meta','emailTemplates','adminUsers','adminProfiles','adminProfilePages','diagnostics','compatibility',
       'logs','backups','autobackup','rawTables','rawTableData','ftpQueue','shippingLabels'])
       if (c[k] !== undefined) state[k] = c[k];
     state.changed = new Map(c.changed || []);
     state.pending = Object.fromEntries(Object.entries(c.pending || {}).map(([k, arr]) => [k, new Map(arr)]));
+    state._staleBarcodeCache = cacheLacksBarcodes();
+    normalizeBarcodes(state.products);
+    state.orderStatuses = normalizeOrderStatuses(state.orderStatuses);
+    if (state.meta) state.meta.order_statuses = normalizeOrderStatuses(state.meta.order_statuses);
+    state.plugins = normalizePluginList(state.plugins);
     relinkPending();
   } catch {}
 }
 
 // ---------- API ----------
 async function api(action, opts = {}) {
-  return window.zenx.api({ storeUrl: $('#storeUrl').value.trim(), token: $('#token').value.trim(), action, ...opts });
+  return window.zenx.api({ storeUrl: $('#storeUrl').value.trim(), token: $('#token').value.trim(), allowInsecureCert: !!($('#allowInsecureCert') && $('#allowInsecureCert').checked), action, ...opts });
 }
 function thumbUrl(image) {
   if (!image) return '';
@@ -343,7 +363,7 @@ async function refreshDataset(name) {
   if (simple[name]) { state[name] = (await api(simple[name])).items; return; }
   if (name === 'orders') {
     const r = await api('orders', { query: { limit: 1000 } });
-    state.orders = r.items; if (r.statuses) state.orderStatuses = r.statuses; return;
+    state.orders = r.items; if (r.statuses) state.orderStatuses = normalizeOrderStatuses(r.statuses); return;
   }
   if (['salemakers','currencies','languages','tax_rates','geo_zones'].includes(name)) {
     await refreshMeta(); return;
@@ -827,7 +847,7 @@ function applyFilter() {
     catSet = new Set([String(cat), ...ZenxHelpers.descendantIds(tree.byId, cat)]);
   }
   state.filtered = state.products.filter(p =>
-    (!q || `${p.name} ${p.model} ${p.manufacturer}`.toLowerCase().includes(q)) &&
+    (!q || `${p.name} ${p.model} ${p.manufacturer} ${p.barcode || ''} ${p.id}`.toLowerCase().includes(q)) &&
     (st === '' || +p.status === +st) &&
     (!catSet || String(p.categories || '').split('|').some(id => catSet.has(id))));
   renderProducts();
@@ -873,6 +893,7 @@ function renderProducts() {
     <td><input type="checkbox" class="sel"></td><td>${p.id}</td><td>${thumbHtml(p)}</td>
     <td class="model"><input data-f="model" value="${esc(p.model)}"></td>
     <td class="name"><input data-f="name" value="${esc(p.name)}"></td>
+    <td class="barcode"><input data-f="barcode" value="${esc(p.barcode || '')}" placeholder="No barcode" title="${esc(p.barcode || 'No barcode')}" spellcheck="false"></td>
     <td>${esc(p.manufacturer)}</td>
     <td><input data-f="price" type="number" step="0.01" min="0" value="${(+p.price).toFixed(2)}"></td>
     <td><input data-f="quantity" type="number" step="1" value="${p.quantity}"></td>
@@ -1013,7 +1034,7 @@ async function pullAll() {
   let pluginsOk = false;
   await grab('plugin detection', async () => {
     const r = await api('plugins');
-    state.plugins = r.items || [];
+    state.plugins = normalizePluginList(r.items || []);
     if (r.summary) state.pluginSummary = r.summary;
     if (r.features) state.pluginFeatures = r.features;
     pluginsOk = true;
@@ -1022,7 +1043,8 @@ async function pullAll() {
   });
   if (!pluginsOk) { state.plugins = []; }
   await grab('categories', async () => { state.categories = (await api('categories')).items; });
-  state.products = await pullPaged('products', 'products');
+  state.products = normalizeBarcodes(await pullPaged('products', 'products'));
+  state._staleBarcodeCache = false;
   await grab('manufacturers', async () => { state.manufacturers = (await api('manufacturers')).items; });
   await grab('options', async () => { state.options = (await api('options')).items; });
   await grab('option values', async () => { state.option_values = (await api('option_values')).items; });
@@ -1033,7 +1055,7 @@ async function pullAll() {
   await grab('featured', async () => { state.featured = (await api('featured')).items; });
   await grab('orders', async () => {
     const r = await api('orders', { query: { limit: 1000 } });
-    state.orders = r.items; if (r.statuses) state.orderStatuses = r.statuses;
+    state.orders = r.items; if (r.statuses) state.orderStatuses = normalizeOrderStatuses(r.statuses);
   });
   await grab('customers', async () => { state.customers = (await api('customers', { query: { limit: 1000 } })).items; });
   await grab('configuration', async () => {
@@ -1053,14 +1075,20 @@ async function pullAll() {
   state.meta = emptyMeta(); state.emailTemplates = [];
   await grab('catalog meta (SaleMaker, types, languages, currencies, taxes)', async () => {
     state.meta = normalizeMeta(await api('catalog_meta'));
-    if (state.meta.order_statuses.length) state.orderStatuses = state.meta.order_statuses;
+    if (state.meta.order_statuses.length) state.orderStatuses = normalizeOrderStatuses(state.meta.order_statuses);
   });
   await grab('email templates', async () => {
     state.emailTemplates = (await api('email_templates')).items || [];
   });
   await grab('zenX Books', async () => { state.books = await api('books'); });
+  await grab('Melio + Check Composer', async () => {
+    try { state.melio = await api('melio'); }
+    catch (e) { state.melio = { ok: true, available: false, error: 'Needs Store Manager plugin v3.4.14+ (' + e.message + ').' }; }
+    try { state.checkComposer = await api('check_composer'); }
+    catch (e) { state.checkComposer = { ok: true, available: false, error: 'Needs Store Manager plugin v3.4.14+ (' + e.message + ').' }; }
+  });
   state.changed.clear(); state.pending = {}; state.demo = false;
-  await window.zenx.saveProfile({ storeUrl: $('#storeUrl').value.trim(), token: $('#token').value.trim() });
+  await window.zenx.saveProfile({ storeUrl: $('#storeUrl').value.trim(), token: $('#token').value.trim(), allowInsecureCert: !!($('#allowInsecureCert') && $('#allowInsecureCert').checked) });
   saveCache(); renderAll(); switchTab(currentTab); startOrderAlerts();
   const ps = pluginSummaryComputed();
   const booksNote = state.books
@@ -1243,6 +1271,7 @@ function switchTab(tab, opts) {
   if (lock) lock.hidden = true;
   ALL_TABS.forEach(t => { const s = $('#tab-' + t); if (s) s.hidden = t !== tab; });
   if (tab === 'categories') { applyFilter(); renderTree(); }
+  if (entering && tab === 'plugins') refreshPlugins();
   renderView32(tab);
   if (entering && tab === 'categories') {
     // Land on the top level (Flooring first), not wherever the tree was
@@ -2087,13 +2116,15 @@ function buildBooks() {
   booksPanes = subTabs($('#booksPanesWrap'), [
     ['accounts', 'Accounts / Register'], ['vendors', 'Vendors'], ['bills', 'Bills'],
     ['orders', 'Orders → Books'], ['customers', 'Customers sync'],
-    ['products', 'Products / Costs'], ['payroll', 'Payroll'], ['mapping', 'Mapping']
+    ['products', 'Products / Costs'], ['payroll', 'Payroll'], ['mapping', 'Mapping'],
+    ['melio', 'Melio Payouts'], ['checks', 'Check Composer']
   ]);
   $('#booksRefresh').onclick = () => refreshBooks().catch(e => status('Books refresh failed: ' + e.message));
 }
 async function refreshBooks() {
-  if (state.demo) { renderBooks(); return status('Demo books — connect a store with Zen Books for live numbers.'); }
+  if (state.demo) { renderBooks(); renderMelio(); renderCheckComposer(); return status('Demo books — connect a store with Zen Books for live numbers.'); }
   state.books = await api('books');
+  await refreshConnected();
   saveCache(); renderBooks();
   status(state.books && state.books.available === false
     ? 'Zen Books is not installed on this store yet.'
@@ -2147,6 +2178,7 @@ function renderBooks() {
   renderBooksAccounts(b); renderBooksVendors(b); renderBooksBills(b);
   renderBooksOrders(b); renderBooksCustomers(b); renderBooksProducts(b);
   renderBooksPayroll(b); renderBooksMapping(b);
+  renderMelio(); renderCheckComposer();
 }
 function renderBooksAccounts(b) {
   const pane = booksPanes.accounts;
@@ -2490,11 +2522,328 @@ function renderBooksMapping(b) {
       'Nothing mapped yet — post orders or sync customers first.');
 }
 
+
+// ---------- Zen Books-connected: Melio Payouts + Check Composer ----------
+// Screens for the two standalone plugins that surface inside Zen Books.
+// Data comes from the Store Manager plugin API (v3.4.14+ actions melio /
+// check_composer). Melio drafts/approve/cancel are LOCAL records only —
+// nothing is sent to Melio from here, and the API key never leaves the
+// store. Check Composer routing/account numbers are typed at print
+// time, sent once to render the PDF, cleared from the form immediately,
+// and never stored in state, cache or anywhere else.
+async function refreshConnected() {
+  if (state.demo) { renderMelio(); renderCheckComposer(); return; }
+  const grab = async (action, key, label) => {
+    try { state[key] = await api(action); }
+    catch (e) {
+      state[key] = { ok: true, available: false,
+        error: label + ' needs Store Manager plugin v3.4.14 or newer on the store (' + e.message + ').' };
+    }
+  };
+  await grab('melio', 'melio', 'Melio Payouts');
+  await grab('check_composer', 'checkComposer', 'Check Composer');
+  saveCache(); renderMelio(); renderCheckComposer();
+}
+function connectedUnavailable(pane, data, label) {
+  if (!data) {
+    pane.innerHTML = '<div class="notice">No ' + label + ' data yet — Connect / Pull or Refresh books.</div>';
+    return true;
+  }
+  if (data.available === false) {
+    pane.innerHTML = '<div class="warn"><strong>' + label + ' is not available on this store.</strong> '
+      + esc(data.error || '') + '</div>';
+    return true;
+  }
+  return false;
+}
+const pillFor = s => `<span class="pill ${['paid','cleared','approved'].includes(s) ? 'on'
+  : ['failed','returned','cancelled','voided'].includes(s) ? 'off' : 'third'}">${esc(s)}</span>`;
+
+function renderMelio() {
+  if (!booksPanes || !booksPanes.melio) return;
+  const pane = booksPanes.melio;
+  const m = state.melio;
+  if (connectedUnavailable(pane, m, 'zenX Melio Payouts')) return;
+  const s = m.settings || {}, c = m.counts || {};
+  const draftedBills = new Set((m.payments || [])
+    .filter(p => ['draft','approved','sent','processing'].includes(p.status))
+    .map(p => String(p.bill_id)));
+  pane.innerHTML =
+    `<div class="notice"><strong>Melio Payouts ${esc(m.version || '')}</strong> — pay Zen Books bills by ACH through Melio.
+      Drafts here are <strong>local records only: nothing is sent</strong> until Melio API access is connected in
+      Zen Cart admin (Tools → zenX Melio Payouts → Settings). The API key is entered there only and never shows here.</div>
+     <div class="cards">
+       <div class="card"><div class="v">${s.enabled === '1' ? 'On' : 'Off'}</div><div class="k">Melio enabled</div>
+         <div class="sub">${esc(s.environment || 'sandbox')} · rail ${esc(s.default_rail || 'ach')}</div></div>
+       <div class="card"><div class="v">${s.api_key_set ? 'Set' : 'Not set'}</div><div class="k">API key (admin only)</div>
+         <div class="sub">webhook secret ${s.webhook_secret_set ? 'set' : 'not set'}</div></div>
+       <div class="card"><div class="v">${esc(c.open_bills ?? (m.open_bills || []).length)}</div><div class="k">Open bills</div></div>
+       <div class="card"><div class="v">${esc(c.draft || 0)} / ${esc(c.approved || 0)}</div><div class="k">Drafts / approved</div>
+         <div class="sub">${esc(c.paid || 0)} paid · ${esc(c.failed || 0)} failed</div></div>
+     </div>
+     <h2 class="section">Open bills → Melio draft</h2>` +
+    booksTable(['Vendor','Invoice #','Due','Balance','Rail',''],
+      (m.open_bills || []).map(b => `<tr><td><strong>${esc(b.vendor_name)}</strong></td>
+        <td>${esc(b.invoice_number)}</td><td>${esc(b.due_date || '')}</td>
+        <td class="num"><strong>${moneyCents(b.balance_cents)}</strong></td>
+        <td><select data-melio-rail="${esc(b.bill_id)}">
+          ${['ach','fast_ach','rtp','check','wire'].map(r =>
+            `<option value="${r}" ${r === (s.default_rail || 'ach') ? 'selected' : ''}>${r.replace('_',' ').toUpperCase()}</option>`).join('')}
+          </select></td>
+        <td>${draftedBills.has(String(b.bill_id))
+          ? '<span class="muted">draft exists</span>'
+          : `<button data-melio-draft="${esc(b.bill_id)}">Create draft</button>`}</td></tr>`).join(''),
+      'No open bills in Zen Books.') +
+    `<h2 class="section">Melio payments</h2>` +
+    booksTable(['#','Vendor','Invoice #','Amount','Rail','Status','Created by',''],
+      (m.payments || []).map(p => `<tr><td>${esc(p.payment_id)}</td>
+        <td><strong>${esc(p.vendor_name)}</strong></td><td>${esc(p.invoice_number)}</td>
+        <td class="num"><strong>${moneyCents(p.amount_cents)}</strong></td>
+        <td>${esc(String(p.rail || '').replace('_',' ').toUpperCase())}</td>
+        <td>${pillFor(p.status)}</td><td>${esc(p.created_by || '')}</td>
+        <td>${p.status === 'draft'
+            ? `<button data-melio-approve="${esc(p.payment_id)}">Approve</button>
+               <button data-melio-cancel="${esc(p.payment_id)}">Cancel</button>`
+            : p.status === 'approved'
+            ? `<button data-melio-cancel="${esc(p.payment_id)}">Cancel</button>
+               <span class="muted">approved — send stays in admin until Melio is connected</span>`
+            : ''}</td></tr>`).join(''),
+      'No Melio drafts yet — create one from an open bill above.') +
+    ((m.audit || []).length
+      ? `<h2 class="section">Recent activity</h2>` + booksTable(['When','Who','Action','Detail'],
+          m.audit.slice(0, 15).map(a => `<tr><td>${esc(a.created_at)}</td><td>${esc(a.admin_name)}</td>
+            <td>${esc(a.action)}</td><td>${esc(a.detail)}</td></tr>`).join(''), '')
+      : '');
+  pane.querySelectorAll('[data-melio-draft]').forEach(btn => btn.onclick = () =>
+    melioDraft(btn.dataset.melioDraft).catch(e => status('Melio draft failed: ' + e.message)));
+  pane.querySelectorAll('[data-melio-approve]').forEach(btn => btn.onclick = () =>
+    melioStatus(btn.dataset.melioApprove, 'approved').catch(e => status('Approve failed: ' + e.message)));
+  pane.querySelectorAll('[data-melio-cancel]').forEach(btn => btn.onclick = () => {
+    if (confirm('Cancel this local Melio draft? Nothing was sent to Melio.'))
+      melioStatus(btn.dataset.melioCancel, 'cancelled').catch(e => status('Cancel failed: ' + e.message));
+  });
+}
+async function melioDraft(billId) {
+  const railSel = booksPanes.melio.querySelector(`[data-melio-rail="${billId}"]`);
+  const rail = railSel ? railSel.value : 'ach';
+  if (state.demo) {
+    const m = state.melio, b = (m.open_bills || []).find(x => String(x.bill_id) === String(billId));
+    if (!b) return status('Demo: bill not found.');
+    const id = Math.max(0, ...(m.payments || []).map(p => +p.payment_id || 0)) + 1;
+    m.payments.unshift({ payment_id: id, bill_id: b.bill_id, vendor_id: b.vendor_id,
+      vendor_name: b.vendor_name, invoice_number: b.invoice_number,
+      amount_cents: b.balance_cents, rail, status: 'draft', created_by: 'Demo' });
+    m.counts.draft = (m.counts.draft || 0) + 1;
+    saveCache(); renderMelio();
+    return status('Demo: local Melio draft #' + id + ' created — nothing sent.');
+  }
+  const r = await api('melio_draft', { method: 'POST', body: { bill_id: +billId, rail } });
+  status('Local Melio draft #' + r.payment_id + ' created — nothing sent to Melio. Refreshing…');
+  await refreshConnected();
+}
+async function melioStatus(paymentId, newStatus) {
+  if (state.demo) {
+    const p = (state.melio.payments || []).find(x => String(x.payment_id) === String(paymentId));
+    if (p) p.status = newStatus;
+    saveCache(); renderMelio();
+    return status('Demo: Melio draft #' + paymentId + ' → ' + newStatus + ' (local only).');
+  }
+  await api('melio_status', { method: 'POST', body: { payment_id: +paymentId, status: newStatus } });
+  status('Melio draft #' + paymentId + ' → ' + newStatus + ' (local only, nothing sent). Refreshing…');
+  await refreshConnected();
+}
+
+function renderCheckComposer() {
+  if (!booksPanes || !booksPanes.checks) return;
+  const pane = booksPanes.checks;
+  const cc = state.checkComposer;
+  if (connectedUnavailable(pane, cc, 'zenX Check Composer')) return;
+  const s = cc.settings || {}, c = cc.counts || {};
+  const today = new Date().toISOString().slice(0, 10);
+  pane.innerHTML =
+    `<div class="notice"><strong>Check Composer</strong> — print a remotely created check draft for a customer
+      check payment, deposit it, and mark it cleared when funds actually clear (that releases the order).
+      Routing/account numbers are typed at print time only and are <strong>never saved</strong> — not here, not on the store.</div>
+     <div class="cards">
+       <div class="card"><div class="v">${esc(c.awaiting || 0)}</div><div class="k">Awaiting check payment</div></div>
+       <div class="card"><div class="v">${esc(c.printed || 0)}</div><div class="k">Printed, not deposited</div></div>
+       <div class="card"><div class="v">${esc(c.deposited || 0)}</div><div class="k">Deposited, clearing</div></div>
+       <div class="card"><div class="v">${esc(c.cleared || 0)}</div><div class="k">Cleared</div>
+         <div class="sub">${esc(c.returned || 0)} returned · ${esc(c.voided || 0)} voided</div></div>
+     </div>
+     <h2 class="section">Queue — orders awaiting check payment</h2>` +
+    booksTable(['Order','Customer','Total','Placed','Draft',''],
+      (cc.awaiting || []).map(o => `<tr><td><strong>#${esc(o.orders_id)}</strong></td>
+        <td>${esc(o.customers_name)}</td><td class="num"><strong>${money(o.order_total)}</strong></td>
+        <td>${esc(String(o.date_purchased || '').slice(0, 10))}</td>
+        <td>${o.draft_number ? '#' + esc(o.draft_number) + ' ' + pillFor(o.draft_status) : '<span class="muted">none yet</span>'}</td>
+        <td><button data-cc-print-for="${esc(o.orders_id)}">Print draft…</button></td></tr>`).join(''),
+      'No orders are awaiting check payment.') +
+    `<h2 class="section" id="ccPrintHead">Print draft</h2>
+     <div class="addform">
+       <label>Order # <input id="ccOrderId" type="number" min="0" placeholder="0 = manual"></label>
+       <label>Customer (account holder) <input id="ccCustomer" list="ccClients" placeholder="Name on the voided check"></label>
+       <datalist id="ccClients">${(cc.clients || []).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+       <label>Customer address <input id="ccAddress" placeholder="Street, City ST ZIP"></label>
+       <label>Payee <input id="ccPayee" value="${esc(s.payee_name || '')}" placeholder="Payable to"></label>
+       <label>Amount $ <input id="ccAmount" type="number" step="0.01" min="0" placeholder="0.00"></label>
+       <label>Memo <input id="ccMemo" placeholder="Order #…"></label>
+       <label>Bank name <input id="ccBank" list="ccBanks" placeholder="Bank name only"></label>
+       <datalist id="ccBanks">${(cc.banks || []).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+       <label>Date <input id="ccDate" type="date" value="${today}"></label>
+       <label>Routing number <input id="ccRouting" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="9 digits — never saved"></label>
+       <label>Account number <input id="ccAccount" type="password" inputmode="numeric" autocomplete="new-password" spellcheck="false" placeholder="Masked — never saved"></label>
+       <label><input type="checkbox" id="ccConfirmAuth"> Signed authorization received</label>
+       <label><input type="checkbox" id="ccConfirmVoided"> Voided check / name match checked</label>
+       <label><input type="checkbox" id="ccConfirmAmount"> Amount matches authorization</label>
+       <label><input type="checkbox" id="ccConfirmDiff"> Amount differs from order total (intended)</label>
+       <label><input type="checkbox" id="ccReprint"> Reprint (first draft destroyed)</label>
+       <label>Reprint reason <input id="ccReprintReason" placeholder="e.g. printer jam"></label>
+       <label><input type="checkbox" id="ccConfirmDestroyed"> First draft destroyed/voided</label>
+       <button id="ccPreview">Preview (sample numbers)</button>
+       <button id="ccCalibration">Calibration sheet</button>
+       <button id="ccPrint" class="primary">Print draft PDF</button>
+     </div>
+     <p class="hint">Print on blank check stock at 100% / Actual size. Run the calibration sheet first on a new printer.
+       Preview uses sample bank numbers only. Bank fields clear as soon as you print.</p>
+     <h2 class="section">Tracking</h2>` +
+    booksTable(['Draft','Order','Customer','Payee','Amount','Status','Printed',''],
+      (cc.drafts || []).map(d => `<tr><td><strong>#${esc(d.draft_number)}</strong></td>
+        <td>${+d.orders_id ? '#' + esc(d.orders_id) : '—'}</td><td>${esc(d.customer_name)}</td>
+        <td>${esc(d.payee_name)}</td><td class="num"><strong>${money(d.amount)}</strong></td>
+        <td>${pillFor(d.status)}${d.status === 'deposited' && d.expected_clear_date
+          ? '<div class="muted">expected clear ' + esc(d.expected_clear_date) + '</div>' : ''}</td>
+        <td>${esc(String(d.printed_at || '').slice(0, 16))}<div class="muted">${esc(d.printed_by || '')}</div></td>
+        <td>${d.status === 'printed'
+            ? `<button data-cc-trans="deposit" data-cc-id="${esc(d.draft_id)}" data-cc-num="${esc(d.draft_number)}">Mark deposited</button>
+               <button data-cc-trans="void" data-cc-id="${esc(d.draft_id)}" data-cc-num="${esc(d.draft_number)}">Void</button>`
+            : d.status === 'deposited'
+            ? `<button data-cc-trans="clear" data-cc-id="${esc(d.draft_id)}" data-cc-num="${esc(d.draft_number)}">Mark cleared</button>
+               <button data-cc-trans="return" data-cc-id="${esc(d.draft_id)}" data-cc-num="${esc(d.draft_number)}">Mark returned</button>`
+            : d.status === 'cleared'
+            ? `<button data-cc-trans="return" data-cc-id="${esc(d.draft_id)}" data-cc-num="${esc(d.draft_number)}">Mark returned</button>`
+            : ''}</td></tr>`).join(''),
+      'No drafts printed yet.') +
+    ((cc.recurring || []).length
+      ? `<h2 class="section">Recurring schedules</h2>` + booksTable(['Client','Payee','Amount','Frequency','Next due','Active'],
+          cc.recurring.map(r => `<tr><td>${esc(r.client_name)}</td><td>${esc(r.payee_name)}</td>
+            <td class="num">${money(r.amount)}</td><td>${esc(r.frequency)}</td>
+            <td>${esc(r.next_due || '')}</td><td>${+r.active ? 'yes' : 'no'}</td></tr>`).join(''), '')
+      : '');
+  pane.querySelectorAll('[data-cc-print-for]').forEach(btn => btn.onclick = () => {
+    const o = (cc.awaiting || []).find(x => String(x.orders_id) === btn.dataset.ccPrintFor);
+    if (!o) return;
+    pane.querySelector('#ccOrderId').value = o.orders_id;
+    pane.querySelector('#ccCustomer').value = o.customers_name || '';
+    pane.querySelector('#ccAmount').value = Number(o.order_total || 0).toFixed(2);
+    pane.querySelector('#ccMemo').value = 'Order #' + o.orders_id;
+    if (o.draft_number) pane.querySelector('#ccReprint').checked = true;
+    pane.querySelector('#ccPrintHead').scrollIntoView({ behavior: 'smooth' });
+    status('Print form filled for order #' + o.orders_id + ' — type routing/account from the voided check, tick confirmations, Print draft PDF.');
+  });
+  pane.querySelector('#ccPreview').onclick = () =>
+    checkPrint('preview').catch(e => status('Preview failed: ' + e.message));
+  pane.querySelector('#ccCalibration').onclick = () =>
+    checkPrint('calibration').catch(e => status('Calibration failed: ' + e.message));
+  pane.querySelector('#ccPrint').onclick = () => {
+    if (confirm('Print this draft now? A draft number will be claimed and the PDF saved for printing. Bank numbers are not saved.'))
+      checkPrint('print').catch(e => status('Print failed: ' + e.message));
+  };
+  pane.querySelectorAll('[data-cc-trans]').forEach(btn => btn.onclick = () =>
+    checkTransition(btn.dataset.ccId, btn.dataset.ccTrans, btn.dataset.ccNum)
+      .catch(e => status('Tracking update failed: ' + e.message)));
+}
+async function checkPrint(mode) {
+  const pane = booksPanes.checks;
+  const val = id => pane.querySelector(id).value.trim();
+  const tick = id => pane.querySelector(id).checked;
+  const body = { mode,
+    orders_id: +val('#ccOrderId') || 0,
+    customer_name: val('#ccCustomer'), customer_address: val('#ccAddress'),
+    payee_name: val('#ccPayee'), amount: val('#ccAmount'), memo: val('#ccMemo'),
+    bank_name: val('#ccBank'), draft_date: val('#ccDate'),
+    confirm_authorization: tick('#ccConfirmAuth') ? 1 : 0,
+    confirm_voided: tick('#ccConfirmVoided') ? 1 : 0,
+    confirm_amount: tick('#ccConfirmAmount') ? 1 : 0,
+    confirm_amount_diff: tick('#ccConfirmDiff') ? 1 : 0,
+    reprint: tick('#ccReprint') ? 1 : 0,
+    reprint_reason: val('#ccReprintReason'),
+    confirm_destroyed: tick('#ccConfirmDestroyed') ? 1 : 0 };
+  if (mode === 'print') {
+    body.routing_number = val('#ccRouting');
+    body.account_number = val('#ccAccount');
+  }
+  // Bank fields clear immediately, whatever happens next.
+  pane.querySelector('#ccRouting').value = '';
+  pane.querySelector('#ccAccount').value = '';
+  if (state.demo) {
+    if (mode === 'print') {
+      const cc = state.checkComposer;
+      const num = Math.max(1000, ...(cc.drafts || []).map(d => +d.draft_number || 0)) + 1;
+      cc.drafts.unshift({ draft_id: num, draft_number: num, orders_id: body.orders_id,
+        customer_name: body.customer_name, payee_name: body.payee_name,
+        amount: body.amount, status: 'printed', printed_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        printed_by: 'Demo' });
+      cc.counts.printed = (cc.counts.printed || 0) + 1;
+      saveCache(); renderCheckComposer();
+      return status('Demo: draft #' + num + ' claimed (no PDF in demo — connect a store to print for real). Bank fields cleared.');
+    }
+    return status('Demo: ' + mode + ' PDF needs a connected store.');
+  }
+  const r = await api('check_print', { method: 'POST', body });
+  const path = await window.zenx.saveFile({ defaultName: r.filename,
+    encoding: 'base64', content: r.pdf_base64 });
+  status(path
+    ? (mode === 'print'
+        ? 'Draft #' + (r.draft ? r.draft.draft_number : '') + ' PDF saved to ' + path + ' — print it on blank check stock at 100%, then Mark deposited in Tracking.'
+        : r.filename + ' saved to ' + path + '.')
+    : 'Save cancelled — ' + (mode === 'print'
+        ? 'the draft number was still claimed; use Tracking / reprint if the paper copy is lost.'
+        : 'nothing printed.'));
+  if (mode === 'print') await refreshConnected();
+}
+async function checkTransition(draftId, action, draftNumber) {
+  const fields = {};
+  if (action === 'deposit') {
+    const channel = prompt('Deposit channel for draft #' + draftNumber + ' (e.g. branch, remote deposit):', 'branch');
+    if (channel === null) return;
+    fields.channel = channel;
+  } else if (action === 'clear') {
+    if (!confirm('Funds for draft #' + draftNumber + ' have CLEARED (not just deposited)? This releases the order.')) return;
+  } else if (action === 'return') {
+    const reason = prompt('Why was draft #' + draftNumber + ' returned by the bank?', '');
+    if (reason === null) return;
+    fields.reason = reason;
+    const fee = prompt('Returned fee $:', '35.00');
+    if (fee === null) return;
+    fields.fee = fee;
+  } else if (action === 'void') {
+    if (!confirm('Void draft #' + draftNumber + '? Destroy the paper draft.')) return;
+    const reason = prompt('Void reason:', '');
+    if (reason === null) return;
+    fields.reason = reason;
+  }
+  if (state.demo) {
+    const d = (state.checkComposer.drafts || []).find(x => String(x.draft_id) === String(draftId));
+    if (d) d.status = { deposit: 'deposited', clear: 'cleared', return: 'returned', void: 'voided' }[action] || d.status;
+    saveCache(); renderCheckComposer();
+    return status('Demo: draft #' + draftNumber + ' → ' + (d ? d.status : action) + '.');
+  }
+  const r = await api('check_transition', { method: 'POST',
+    body: { draft_id: +draftId, action, ...fields } });
+  status('Draft #' + draftNumber + ' marked ' + (r.draft ? r.draft.status : action) + '. Refreshing…');
+  await refreshConnected();
+  await refreshBooks().catch(() => {});
+}
+
 // ---------- plugins ----------
 let pluginFilter = 'all';
 let pluginSearch = '';
 function pluginSummaryComputed() {
-  if (state.pluginSummary && state.pluginSummary.total != null) return state.pluginSummary;
+  // Recompute from the (normalized) list when we have it: older plugins
+  // counted every installed module as a core module in their summary.
+  if (!(state.plugins || []).length &&
+      state.pluginSummary && state.pluginSummary.total != null) return state.pluginSummary;
   const items = state.plugins || [];
   const isEnabled = p => /enabled|active|on|1|true/i.test(String(p.status));
   return { total: items.length, enabled: items.filter(isEnabled).length,
@@ -2502,11 +2851,33 @@ function pluginSummaryComputed() {
     third_party: items.filter(p => p.type === 'third-party').length,
     core_modules: items.filter(p => p.type === 'core-module').length };
 }
+function normalizePluginList(items) {
+  // Rename-era keys + classification fix (helpers.js): jns_house_credit
+  // and friends are zenX, only stock module codes are core, the rest
+  // third-party — even when an older plugin labelled them all core.
+  return ZenxHelpers.normalizePluginList(items);
+}
+let pluginsRefreshing = false;
+async function refreshPlugins() {
+  if (state.demo || pluginsRefreshing) return;
+  if (!$('#storeUrl').value.trim() || !$('#token').value.trim()) return;
+  pluginsRefreshing = true;
+  try {
+    const r = await api('plugins');
+    state.plugins = normalizePluginList(r.items || []);
+    if (r.summary) state.pluginSummary = r.summary;
+    if (r.features) state.pluginFeatures = r.features;
+    saveCache(); renderPlugins();
+    const ps = pluginSummaryComputed();
+    status(`Plugins refreshed: ${ps.total} detected (${ps.zenx} zenX, ${ps.third_party} third-party).`);
+  } catch (e) { status('Plugin refresh failed: ' + e.message); }
+  finally { pluginsRefreshing = false; }
+}
 function buildPlugins() {
   const mount = $('#tab-plugins');
   mount.innerHTML = `
     <div class="toolbar"><strong style="font-size:16px;color:#17365d">🧩 Installed plugins</strong>
-      <span class="muted">Detected on connect — zenX, third-party and core modules.</span></div>
+      <span class="muted">Detected on connect — zenX, third-party and core modules.</span><button id="pluginRefresh">↻ Refresh</button></div>
     <div id="pluginCards" class="cards"></div>
     <div id="pluginFeatures" class="chips"></div>
     <div class="toolbar" id="pluginToolbar">
@@ -2528,6 +2899,7 @@ function buildPlugins() {
     pluginSearch = e.target.value.trim().toLowerCase();
     renderPlugins();
   });
+  mount.querySelector('#pluginRefresh').onclick = () => refreshPlugins();
   mount.querySelector('#pluginExport').onclick = () => {
     if (!unlocked()) return upgradeMsg('The full plugin list and export');
     exportRows(filteredPlugins(), ['id','name','version','type','status','source','author','description'],
@@ -2542,6 +2914,15 @@ function filteredPlugins() {
      (pluginFilter === 'disabled' && !isEnabled(p)) ||
      p.type === pluginFilter) &&
     (!pluginSearch || `${p.name} ${p.id} ${p.author || ''} ${p.description || ''}`.toLowerCase().includes(pluginSearch)));
+}
+function cleanPluginDesc(d) {
+  // Descriptions can carry raw HTML/entities (e.g. AuthorizeNetAccept's
+  // settings-button markup) — show plain text only, capped.
+  let t = String(d ?? '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'").replace(/&amp;/g, '&')
+    .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.length > 220 ? t.slice(0, 217) + '…' : t;
 }
 function renderPlugins() {
   const cards = $('#pluginCards');
@@ -2560,11 +2941,27 @@ function renderPlugins() {
       <div class="sub">${f.store_manager_version ? 'Store Manager plugin v' + esc(f.store_manager_version) : ''}</div></div>`;
   const featureLabels = { floorum: 'Floorum', forum_pro: 'Forum Pro', house_credit: 'House Credit',
     abandoned_cart: 'Abandoned Cart', adhesive_expiry: 'Adhesive Expiry', order_payments: 'Order Payments' };
-  $('#pluginFeatures').innerHTML = Object.entries(featureLabels)
-    .filter(([k]) => f[k] != null)
-    .map(([k, label]) => `<span class="chip">${label}: ${f[k] ? 'yes' : 'no'}</span>`).join('') +
-    (f.capabilities && f.capabilities.length
-      ? `<span class="chip">API: ${esc(f.capabilities.join(', '))}</span>` : '');
+  // Zen Books-connected plugins (Store Manager plugin v3.4.13+ reports
+  // these; older plugins: derive from the detected plugin list).
+  const booksLabels = { check_composer: 'Check Composer', melio_payouts: 'Melio Payouts',
+    recurring_bills: 'Recurring Bills', payment_fee: 'Payment Fee' };
+  const pluginNames = (state.plugins || []).map(p => `${p.name} ${p.id}`.toLowerCase()).join(' ');
+  const booksVal = k => f[k] != null ? !!f[k]
+    : pluginNames.includes(booksLabels[k].toLowerCase().replace(' payouts','')) ||
+      pluginNames.includes(k.replace(/_/g, ''));
+  const featChip = (label, on) =>
+    `<span class="chip ${on ? 'chip-on' : 'chip-off'}">${on ? '✓' : '—'} ${label}</span>`;
+  const caps = Array.isArray(f.capabilities) ? f.capabilities : [];
+  $('#pluginFeatures').innerHTML =
+    `<span class="chips-label">Zen Books connected:</span>` +
+    Object.entries(booksLabels).map(([k, label]) => featChip(label, booksVal(k))).join('') +
+    `<span class="chips-label">Also detected:</span>` +
+    Object.entries(featureLabels).filter(([k]) => f[k] != null)
+      .map(([k, label]) => featChip(label, !!f[k])).join('') +
+    (caps.length
+      ? `<details class="api-caps"><summary>API capabilities (${caps.length}) — show</summary>` +
+        `<div class="chips api-chip-grid">${caps.map(c =>
+          `<span class="chip chip-api">${esc(c)}</span>`).join('')}</div></details>` : '');
   const body = $('#pluginBody');
   if (!state.plugins.length) {
     body.innerHTML = '<p class="muted">No plugin list yet — Connect / Pull to detect what is installed, or load Demo. ' +
@@ -2581,8 +2978,8 @@ function renderPlugins() {
   }
   const rows = filteredPlugins();
   const typePill = t => t === 'zenX' ? '<span class="pill zenx">zenX</span>'
-    : t === 'third-party' ? '<span class="pill third">third-party</span>'
-    : '<span class="pill core">core module</span>';
+    : t === 'core-module' ? '<span class="pill core">core module</span>'
+    : '<span class="pill third">third-party</span>';
   const statusPill = st => /enabled|active|on|1|true/i.test(String(st))
     ? '<span class="pill on">enabled</span>' : '<span class="pill off">disabled</span>';
   body.innerHTML = `<p class="muted">${rows.length} plugin(s) shown</p>` +
@@ -2590,7 +2987,7 @@ function renderPlugins() {
       rows.map(p => `<tr><td><strong>${esc(p.name)}</strong><br><span class="muted">${esc(p.id)}</span></td>
         <td>${esc(p.version || '—')}</td><td>${typePill(p.type)}</td><td>${statusPill(p.status)}</td>
         <td>${esc(p.source || '')}</td><td>${esc(p.author || '')}</td>
-        <td class="desc">${esc(p.description || '')}</td></tr>`).join(''),
+        <td class="desc">${esc(cleanPluginDesc(p.description))}</td></tr>`).join(''),
       'No plugins match that filter/search.');
 }
 
@@ -2673,6 +3070,7 @@ function initSplitters() {
   const p = await window.zenx.loadProfile();
   if (p.storeUrl) $('#storeUrl').value = p.storeUrl;
   if (p.token) $('#token').value = p.token;
+  if ($('#allowInsecureCert')) $('#allowInsecureCert').checked = !!p.allowInsecureCert;
   loadCache();
   await loadLicense();
   renderAll();
@@ -2680,6 +3078,12 @@ function initSplitters() {
   if (state.products.length || state.categories.length)
     status(`Offline ${state.demo ? 'demo ' : ''}store loaded: ${state.products.length.toLocaleString()} products, ` +
       `${state.categories.length} categories${totalPending() ? `, ${totalPending()} pending change(s)` : ''}. Connect to refresh.`);
+  if (state._staleBarcodeCache && p.storeUrl && p.token && !totalPending()) {
+    status('Offline cache predates barcodes — refreshing from the store so Barcode values show…');
+    try { await pullAll(); } catch (e) { status('Barcode refresh failed (' + e.message + ') — press Connect / Pull to load barcode values.'); }
+  } else if (state._staleBarcodeCache) {
+    status('Offline cache predates barcodes — press Connect / Pull to load Barcode values.');
+  }
   if (new URLSearchParams(location.search).get('runScheduled')) {
     // Headless scheduled run (Windows Task Scheduler / cron): never prompt,
     // connect with the saved profile, run due tasks, log, quit.

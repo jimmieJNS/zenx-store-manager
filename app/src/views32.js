@@ -25,7 +25,7 @@ const VIEW_DEFS = {
   emailtemplates: ['Email Templates', '✉', 'Store', 'view'],
   importexport: ['Import/Export', '⇅', 'Store', 'view'],
   storelanguage: ['Store Language', '🌐', 'Store', 'view'],
-  shipping: ['Shipping', '🚚', 'Store', 'view'],
+  shipping: ['Module Settings', '🚚', 'Store', 'view'],
   reports: ['Reports', '📊', 'Reports', 'view'],
   additionalreports: ['Additional Reports', '📈', 'Reports', 'view'],
   customreports: ['Custom Reports', '🧮', 'Reports', 'view'],
@@ -83,6 +83,62 @@ function moveFavorite(list, id, dir) {
   [out[i], out[j]] = [out[j], out[i]];
   return out;
 }
+
+// Order-editor product picker: search the WHOLE pulled catalog (60k+
+// products), not just the first rows rendered into a <select>. Exact
+// id/model/barcode matches rank first; every search token must match.
+function searchOrderProducts(products, query, limit) {
+  const list = products || [];
+  const q = String(query || '').trim().toLowerCase();
+  const cap = Math.max(1, Math.min(200, limit || 50));
+  if (!q) return { items: list.slice(0, cap), total: list.length };
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const exact = [], starts = [], rest = [];
+  for (const p of list) {
+    const id = String(p.id ?? ''), model = String(p.model || '').toLowerCase(),
+      barcode = String(p.barcode || '').toLowerCase();
+    const hay = [id, model, p.name || '', p.manufacturer || '', barcode]
+      .join(' ').toLowerCase();
+    if (!tokens.every(t => hay.includes(t))) continue;
+    if (id === q || model === q || barcode === q) exact.push(p);
+    else if (model.startsWith(q) || String(p.name || '').toLowerCase().startsWith(q)) starts.push(p);
+    else rest.push(p);
+  }
+  const all = exact.concat(starts, rest);
+  return { items: all.slice(0, cap), total: all.length };
+}
+// Group a product's attribute rows by option for selector dropdowns.
+function productAttributeGroups(attributes, productId) {
+  const groups = new Map();
+  for (const a of attributes || []) {
+    if (String(a.products_id) !== String(productId)) continue;
+    const option = String(a.option || 'Option');
+    if (!groups.has(option)) groups.set(option, []);
+    const vals = groups.get(option);
+    if (!vals.some(x => String(x.value) === String(a.value) &&
+        String(x.price) === String(a.price) && String(x.prefix || '+') === String(a.prefix || '+')))
+      vals.push({ id: a.id, name: option, value: String(a.value || ''),
+        price: +a.price || 0, prefix: a.prefix === '-' ? '-' : '+',
+        sort_order: +a.sort_order || 0 });
+  }
+  return [...groups.entries()].map(([option, values]) => ({
+    option, values: values.sort((x, y) => x.sort_order - y.sort_order ||
+      x.value.localeCompare(y.value)) }));
+}
+function attributeAdjustment(selections) {
+  return (selections || []).reduce((sum, a) =>
+    sum + (a.prefix === '-' ? -(+a.price || 0) : (+a.price || 0)), 0);
+}
+function orderItemFromProduct(p, qty, selections) {
+  const base = +p.price || 0, adj = attributeAdjustment(selections);
+  return { products_id: p.id, name: p.name, model: p.model || '',
+    qty: +qty || 1, price: Math.max(0, Math.round((base + adj) * 100) / 100),
+    base_price: base,
+    attributes: (selections || []).map(a => `${a.name}: ${a.value}`).join('; '),
+    attrSelections: (selections || []).map(a => ({ name: a.name, value: a.value,
+      price: +a.price || 0, prefix: a.prefix === '-' ? '-' : '+' })) };
+}
+
 // Bucket orders by day/week/month for Reports over time.
 function ordersOverTime(orders, bucket) {
   const map = new Map();
@@ -268,6 +324,22 @@ function emptyMeta() {
   return { product_types: [], salemakers: [], languages: [], currencies: [], tax_classes: [],
     tax_rates: [], geo_zones: [], countries: [], order_statuses: [] };
 }
+// Order statuses arrive in two shapes: orders pull gives {id,name}, but
+// catalog_meta gives raw orders_status rows {orders_status_id,
+// orders_status_name}. The raw shape used to overwrite the good one, so
+// every status dropdown rendered blank options (retched + Jimmie, Dec 19).
+function normalizeOrderStatuses(rows) {
+  const seen = new Set(), out = [];
+  for (const r of rows || []) {
+    const id = r.id ?? r.orders_status_id ?? r.status_id;
+    const name = String(r.name ?? r.orders_status_name ?? r.status ?? '').trim();
+    if (id === undefined || id === null || id === '' || !name) continue;
+    if (seen.has(String(id))) continue;
+    seen.add(String(id));
+    out.push({ id: isNaN(+id) ? id : +id, name });
+  }
+  return out;
+}
 function normalizeMeta(r) {
   const m = emptyMeta();
   if (!r) return m;
@@ -276,6 +348,7 @@ function normalizeMeta(r) {
   if (!m.product_types.length && Array.isArray(r.types)) m.product_types = r.types;
   if (!m.salemakers.length && Array.isArray(r.sale_makers)) m.salemakers = r.sale_makers;
   if (!m.order_statuses.length && Array.isArray(r.statuses)) m.order_statuses = r.statuses;
+  m.order_statuses = normalizeOrderStatuses(m.order_statuses);
   return m;
 }
 async function refreshMeta() {
@@ -534,8 +607,34 @@ function applyPromo() {}
 function wirePromo() {}
 
 // ---------- theme ----------
+// One list, three places to pick it: the 🎨 picker in the title bar,
+// Settings → Theme, and Settings → Preferences. All save the same pref.
+const THEMES = [['zenx-navy', 'zenX Navy', 'The classic zenX look — navy ribbon, amber accents.'],
+  ['light', 'Light', 'Bright, plain, easy on a sunny shop counter.'],
+  ['dark', 'Dark', 'Dark workspace for evenings and dim offices.']];
 function applyTheme() {
-  document.body.dataset.theme = prefs().theme || 'zenx-navy';
+  const cur = THEMES.some(([id]) => id === prefs().theme) ? prefs().theme : 'zenx-navy';
+  document.body.dataset.theme = cur;
+  const sel = document.querySelector('#themeSelect');
+  if (sel && sel.value !== cur) sel.value = cur;
+  const pf = document.querySelector('#pfTheme');
+  if (pf && pf.value !== cur) pf.value = cur;
+}
+function setTheme(id) {
+  if (!THEMES.some(([t]) => t === id)) id = 'zenx-navy';
+  savePrefs({ theme: id });
+  applyTheme();
+  const label = (THEMES.find(([t]) => t === id) || [])[1] || id;
+  status(`Theme set to ${label}.`);
+  if (typeof currentTab !== 'undefined' && currentTab === 'theme') renderTheme();
+}
+function wireThemePicker() {
+  const sel = document.querySelector('#themeSelect');
+  if (sel && !sel.dataset.wired) {
+    sel.dataset.wired = '1';
+    sel.onchange = () => setTheme(sel.value);
+  }
+  applyTheme();
 }
 
 // ---------- Store: Product Types / SaleMaker / Store Language ----------
@@ -878,13 +977,50 @@ function demoOrderDetail(order) {
     ]
   };
 }
+// order_detail returns raw Zen Cart rows (products_name, products_quantity,
+// final_price, attributes as an array, customers_name, ...). The editor
+// expects {name, model, qty, price, attributes:string}; without this map
+// every real order opened with blank lines and $0.00 totals (Dec 19).
+function normalizeOrderDetail(d) {
+  if (!d) return d;
+  const o = d.order || {};
+  d.order = { ...o,
+    id: o.id ?? o.orders_id,
+    customers_id: o.customers_id ?? '',
+    customer: o.customer ?? o.customers_name ?? '',
+    email: o.email ?? o.customers_email_address ?? '',
+    date: o.date ?? o.date_purchased ?? '',
+    status_id: o.status_id ?? o.orders_status ?? 1,
+    status: o.status ?? o.status_name ?? '',
+    payment_method: o.payment_method ?? '',
+    shipping_method: o.shipping_method ?? o.shipping_module ?? '',
+    total: +(o.total ?? o.order_total ?? 0) || 0 };
+  d.products = (d.products || []).map(i => ({
+    ...i,
+    products_id: i.products_id ?? i.id ?? 0,
+    name: i.name ?? i.products_name ?? '',
+    model: i.model ?? i.products_model ?? '',
+    qty: +(i.qty ?? i.products_quantity ?? 1) || 1,
+    price: +(i.price ?? i.final_price ?? i.products_price ?? 0) || 0,
+    attributes: Array.isArray(i.attributes)
+      ? i.attributes.map(a => [a.products_options ?? a.option ?? '',
+          a.products_options_value ?? a.value ?? ''].filter(Boolean).join(': ')).join('; ')
+      : (i.attributes || '') }));
+  d.totals = (d.totals || []).map(t => ({ ...t,
+    title: t.title ?? '', value: +t.value || 0, class: t.class ?? '' }));
+  d.history = (d.history || d.status_history || []).map(h => ({
+    Date: h.Date ?? h.date ?? h.date_added ?? '',
+    Status: h.Status ?? h.status ?? h.status_name ?? h.orders_status_id ?? '',
+    Comments: h.Comments ?? h.comments ?? '' }));
+  return d;
+}
 async function loadOrderDetail(id) {
   if (state.demo) {
     const order = state.orders.find(o => String(o.id) === String(id));
     if (!order) throw new Error('Order not found in demo data.');
-    return demoOrderDetail(order);
+    return normalizeOrderDetail(demoOrderDetail(order));
   }
-  return api32('order_detail', { query: { id } });
+  return normalizeOrderDetail(await api32('order_detail', { query: { id } }));
 }
 function orderItemsTotals(items, shippingCost) {
   const subtotal = items.reduce((s, i) => s + (+i.qty || 0) * (+i.price || 0), 0);
@@ -981,7 +1117,8 @@ async function openOrderEditor(mode, order) {
     detail = await loadOrderDetail(order.id);
     items = (detail.products || []).map(i => ({ ...i, qty: +i.qty || 1, price: +i.price || 0, attributes: i.attributes || '' }));
   }
-  const shipTotal = detail ? (detail.totals || []).find(t => /ship/i.test(t.title)) : null;
+  const shipTotal = detail ? ((detail.totals || []).find(t => t.class === 'ot_shipping') ||
+    (detail.totals || []).find(t => /ship/i.test(t.title))) : null;
   orderWork = {
     mode, id: order ? order.id : null, detail, items,
     customer_id: order ? (order.customers_id || '') : '',
@@ -989,7 +1126,9 @@ async function openOrderEditor(mode, order) {
     shippingCost: shipTotal ? +shipTotal.value || 0 : 0,
     payment: order ? (order.payment_method || '') : 'Quote Only',
     status_id: order ? order.status_id : 1,
-    comments: ''
+    comments: '',
+    productQuery: '', productResults: null, productTotal: null,
+    productCache: {}, attrCache: {}, attrGroups: [], attrProductId: ''
   };
   renderOrderEditor();
   host.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1000,7 +1139,7 @@ function renderOrderEditor() {
   if (!host || !w) return;
   const readonly = w.mode === 'detail';
   const totals = orderItemsTotals(w.items, w.shippingCost);
-  const statusOpts = (state.orderStatuses.length ? state.orderStatuses : state.meta.order_statuses)
+  const statusOpts = normalizeOrderStatuses(state.orderStatuses.length ? state.orderStatuses : state.meta.order_statuses)
     .map(s => `<option value="${esc(s.id)}" ${String(s.id) === String(w.status_id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   host.innerHTML = `<div class="order-editor">
     <div class="toolbar"><strong>${w.mode === 'create' ? 'Create New Order' : w.mode === 'edit' ? `Edit Order #${esc(w.id)}` : `Order Details #${esc(w.id)}`}</strong>
@@ -1014,10 +1153,14 @@ function renderOrderEditor() {
       <label>New email<input id="owEmail" type="email" value="${esc(w.newEmail || '')}"></label>
       <label>New telephone<input id="owPhone" value="${esc(w.newPhone || '')}"></label></div>` : ''}
     ${readonly ? '' : `<div class="addform">
-      <label>Add product<select id="owProduct" style="width:340px">
-        ${state.products.slice(0, 2000).map(p => `<option value="${esc(p.id)}">${esc(p.model)} — ${esc(p.name)} (${money(p.price)})</option>`).join('')}</select></label>
+      <label>Search products<input id="owProductSearch" type="search" style="width:300px"
+        placeholder="Model / SKU, name, manufacturer, barcode or ID"
+        value="${esc(w.productQuery || '')}"></label>
+      <label>Add product<select id="owProduct" style="width:380px"></select></label>
       <label>Qty<input id="owQty" type="number" value="1" min="1" style="width:70px"></label>
-      <button id="owAdd">＋ Add product</button></div>`}
+      <button id="owAdd">＋ Add product</button>
+      <span id="owProductHint" class="muted"></span></div>
+      <div id="owAttrs" class="addform"></div>`}
     <div class="gridwrap short"><table><thead><tr><th>Product</th><th>Model</th><th>Attributes</th>
       <th>Qty</th><th>Price $</th><th>Line total</th>${readonly ? '' : '<th></th>'}</tr></thead>
       <tbody>${w.items.map((i, ix) => `<tr data-ix="${ix}">
@@ -1061,16 +1204,108 @@ function renderOrderEditor() {
   host.querySelectorAll('[data-ow]').forEach(inp => inp.addEventListener('change', () => {
     const ix = +inp.closest('tr').dataset.ix, f = inp.dataset.ow;
     w.items[ix][f] = (f === 'qty' || f === 'price') ? +inp.value || 0 : inp.value;
+    if (f === 'price' && w.items[ix].attrSelections)
+      w.items[ix].base_price = Math.max(0, w.items[ix].price -
+        attributeAdjustment(w.items[ix].attrSelections));
+    if (f === 'attributes') { // manual text edit overrides the selectors
+      w.items[ix].attrSelections = null;
+      w.items[ix].base_price = w.items[ix].price;
+    }
     sync(); renderOrderEditor();
   }));
   ['owShipCost'].forEach(id => { const el = host.querySelector('#' + id); if (el) el.addEventListener('change', () => { sync(); renderOrderEditor(); }); });
+  const prodSel = host.querySelector('#owProduct');
+  const prodSearch = host.querySelector('#owProductSearch');
+  const prodHint = host.querySelector('#owProductHint');
+  const attrHost = host.querySelector('#owAttrs');
+  const findProduct = id => w.productCache[String(id)] ||
+    state.products.find(x => String(x.id) === String(id));
+  const drawAttrSelectors = () => {
+    if (!attrHost) return;
+    const groups = w.attrGroups || [];
+    attrHost.innerHTML = groups.length ? groups.map((g, gi) => `
+      <label>${esc(g.option)}<select data-ow-attr="${gi}">
+        ${g.values.map((val, vi) => `<option value="${vi}">${esc(val.value)}${
+          val.price ? ` (${val.prefix}${money(val.price)})` : ''}</option>`).join('')}
+      </select></label>`).join('') +
+      '<span class="muted">Options are picked here — no need to type them in by hand. ' +
+      'The line Attributes box stays editable afterwards.</span>' : '';
+  };
+  const loadAttrs = async id => {
+    w.attrProductId = String(id || '');
+    if (!id) { w.attrGroups = []; drawAttrSelectors(); return; }
+    if (w.attrCache[String(id)]) { w.attrGroups = w.attrCache[String(id)]; drawAttrSelectors(); return; }
+    let groups = productAttributeGroups(state.attributes, id);
+    if (!groups.length && !state.demo) {
+      try {
+        const r = await api('product_attributes', { query: { id } });
+        groups = productAttributeGroups(r.items || [], id);
+      } catch (e) { /* older plugin: manual Attributes box still works */ }
+    }
+    if (String(w.attrProductId) !== String(id)) return; // selection moved on
+    w.attrCache[String(id)] = groups;
+    w.attrGroups = groups;
+    drawAttrSelectors();
+  };
+  const drawProducts = (items, total) => {
+    if (!prodSel) return;
+    const keep = prodSel.value;
+    items.forEach(p => { w.productCache[String(p.id)] = p; });
+    prodSel.innerHTML = items.map(p => `<option value="${esc(p.id)}">${esc(p.model)} — ${esc(p.name)} (${money(p.price)})</option>`).join('') ||
+      '<option value="">No products match — try model, name or barcode</option>';
+    if (items.some(p => String(p.id) === keep)) prodSel.value = keep;
+    if (prodHint) prodHint.textContent = w.productQuery
+      ? `${total.toLocaleString()} match(es) in the whole catalog — showing ${items.length}. Keep typing to narrow it down.`
+      : `Type to search all ${(state.products.length || total).toLocaleString()} pulled products by model, name, manufacturer or barcode.`;
+    loadAttrs(prodSel.value);
+  };
+  if (prodSel) {
+    const initial = searchOrderProducts(state.products, w.productQuery, 50);
+    drawProducts(w.productResults || initial.items,
+      w.productTotal != null ? w.productTotal : initial.total);
+    prodSel.onchange = () => loadAttrs(prodSel.value);
+  }
+  if (prodSearch) {
+    let searchTimer = null, searchSeq = 0;
+    prodSearch.oninput = () => {
+      w.productQuery = prodSearch.value;
+      const q = prodSearch.value.trim();
+      const local = searchOrderProducts(state.products, q, 50);
+      w.productResults = local.items; w.productTotal = local.total;
+      drawProducts(local.items, local.total);
+      clearTimeout(searchTimer);
+      if (state.demo || q.length < 2) return;
+      const seq = ++searchSeq;
+      // Server search too, so products not pulled yet are still findable
+      // in a 10k-60k catalog without loading them all into the dropdown.
+      searchTimer = setTimeout(async () => {
+        try {
+          const r = await api('product_search', { query: { q, limit: 50 } });
+          if (seq !== searchSeq || !host.querySelector('#owProduct')) return;
+          const merged = [...local.items];
+          for (const p of r.items || [])
+            if (!merged.some(x => String(x.id) === String(p.id))) merged.push(p);
+          w.productResults = merged.slice(0, 50);
+          w.productTotal = Math.max(local.total, (r.items || []).length);
+          drawProducts(w.productResults, w.productTotal);
+        } catch (e) { /* local results already shown */ }
+      }, 300);
+    };
+  }
   const add = host.querySelector('#owAdd');
   if (add) add.onclick = () => {
-    const p = state.products.find(x => String(x.id) === host.querySelector('#owProduct').value);
-    if (!p) return status('Pull products first, then add them to the order.');
+    const p = findProduct(host.querySelector('#owProduct').value);
+    if (!p) return status('Search for a product first, then add it to the order.');
+    const selections = [];
+    for (const [gi, g] of (w.attrGroups || []).entries()) {
+      const sel = host.querySelector(`[data-ow-attr="${gi}"]`);
+      const val = sel ? g.values[+sel.value] : null;
+      if (!val || /please choose/i.test(val.value))
+        return status(`Pick a ${g.option} for ${p.model || p.name} first.`);
+      selections.push(val);
+    }
     sync();
-    w.items.push({ products_id: p.id, name: p.name, model: p.model,
-      qty: +host.querySelector('#owQty').value || 1, price: +p.price || 0, attributes: '' });
+    w.items.push(orderItemFromProduct(p, host.querySelector('#owQty').value, selections));
     renderOrderEditor();
   };
   host.querySelectorAll('[data-ow-clone]').forEach(b => b.onclick = () => { sync(); w.items.push({ ...w.items[+b.dataset.owClone] }); renderOrderEditor(); });
@@ -1080,7 +1315,11 @@ function renderOrderEditor() {
     sync();
     if (!w.items.length) return status('Add at least one product to the order.');
     const items = w.items.map(i => ({ products_id: i.products_id, name: i.name, model: i.model,
-      qty: +i.qty || 1, price: +i.price || 0, attributes: i.attributes || '' }));
+      qty: +i.qty || 1,
+      price: i.attrSelections && i.attrSelections.length
+        ? (i.base_price != null ? +i.base_price : +i.price || 0) : +i.price || 0,
+      attributes: i.attrSelections && i.attrSelections.length
+        ? i.attrSelections : (i.attributes || '') }));
     const totals2 = orderItemsTotals(items, w.shippingCost);
     try {
       if (w.mode === 'create') {
@@ -1146,9 +1385,16 @@ function shippingLabelHtml(orderId) {
       <label>Length (in)<input id="slL" type="number" step="0.1" value="12" style="width:70px"></label>
       <label>Width (in)<input id="slW" type="number" step="0.1" value="9" style="width:70px"></label>
       <label>Height (in)<input id="slH" type="number" step="0.1" value="4" style="width:70px"></label>
-      <label>Package type<select id="slType"><option value="package">Package</option>
-        <option value="flat_rate_envelope">Flat Rate Envelope</option>
-        <option value="flat_rate_box">Flat Rate Box</option><option value="letter">Letter</option></select></label>
+      <label>Package type<select id="slType"><option value="package">My box / package</option>
+        <option value="thick_envelope">USPS Thick Envelope</option>
+        <option value="flat_rate_envelope">USPS Flat Rate Envelope</option>
+        <option value="flat_rate_legal_envelope">USPS Flat Rate Legal Envelope</option>
+        <option value="flat_rate_padded_envelope">USPS Flat Rate Padded Envelope</option>
+        <option value="small_flat_rate_box">USPS Small Flat Rate Box</option>
+        <option value="medium_flat_rate_box">USPS Medium Flat Rate Box</option>
+        <option value="large_flat_rate_box">USPS Large Flat Rate Box</option></select></label>
+      <label><input type="checkbox" id="slNotify" checked> Email tracking</label>
+      <label><input type="checkbox" id="slShipped" checked> Mark shipped</label>
       <button id="slRates" class="primary">Get Rates</button>
     </div>
     <div id="slResult"></div>
@@ -1173,40 +1419,55 @@ function wireShippingLabel(mount) {
   })();
   mount.querySelector('#slRates').onclick = async () => {
     if (!orderId()) return status('Enter an order ID for the shipping label.');
-    let rates;
+    let rates, shipTo = null, allowPickup = false;
     if (state.demo) {
       rates = [
-        { service: 'USPS Ground Advantage', cost: 7.81, days: '2-5 days' },
-        { service: 'USPS Priority Mail', cost: 11.40, days: '1-3 days' },
-        { service: 'UPS Ground', cost: 14.25, days: '1-5 days' }
+        { service: 'USPS Ground Advantage', cost: 7.81, days: 4 },
+        { service: 'USPS Priority Mail', cost: 11.40, days: 2 },
+        { service: 'UPS Ground', cost: 14.25, days: 3 }
       ];
     } else {
       try {
-        const r = await api32('shipping_label_rates', { method: 'POST',
+        let r = await api32('shipping_label_rates', { method: 'POST',
           body: { order_id: +orderId(), package: pkg() } });
-        if (r.available === false || r.error) {
+        if (r.pickup && !r.ok) {
+          if (!confirm(r.error + '\n\nShip to the pickup address anyway?')) {
+            result.innerHTML = `<div class="notice">${esc(r.error)}</div>`; return;
+          }
+          allowPickup = true;
+          r = await api32('shipping_label_rates', { method: 'POST',
+            body: { order_id: +orderId(), package: pkg(), allow_pickup: true } });
+        }
+        if (!r.ok || r.available === false) {
           result.innerHTML = `<div class="notice">${esc(r.error || r.note ||
             'Shipping labels are not available on this store — install/enable zenX Shipping Labels in Zen Cart admin, then try again.')}</div>`;
           return;
         }
-        rates = r.rates || [];
+        rates = r.rates || []; shipTo = r.ship_to || null;
+        if (r.errors && r.errors.length) status(r.errors.join(' '));
       } catch (e) { result.innerHTML = `<div class="notice">${esc(e.message)}</div>`; return; }
     }
     if (!rates.length) { result.innerHTML = '<p class="muted">No rates returned for that package.</p>'; return; }
-    result.innerHTML = '<h3>Rates</h3>' + rates.map((r, i) =>
-      `<p><label><input type="radio" name="slService" value="${esc(r.service)}" ${i === 0 ? 'checked' : ''}>
-       <b>${esc(r.service)}</b> — ${money(r.cost)}${r.days ? ` · ${esc(r.days)}` : ''}</label></p>`).join('') +
+    result.innerHTML = '<h3>Rates' + (shipTo ? ` — ship to ${esc(shipTo.name || '')} ${esc(shipTo.city || '')}, ${esc(shipTo.state || '')} ${esc(shipTo.postcode || '')}` : '') + '</h3>' + rates.map((r, i) =>
+      `<p><label><input type="radio" name="slService" value="${i}" ${i === 0 ? 'checked' : ''}>
+       <b>${esc(r.service)}</b> — ${money(r.cost)}${r.days ? ` · ${esc(r.days)} day(s)` : ''}${r.requires_funded && r.balance != null && +r.balance < +r.cost ? ` · <b>balance ${money(r.balance)} too low</b>` : ''}</label></p>`).join('') +
       '<p><button id="slBuy" class="primary">Buy selected label…</button></p>';
     result.querySelector('#slBuy').onclick = async () => {
-      const service = (result.querySelector('input[name="slService"]:checked') || {}).value;
-      if (!service) return status('Pick a service first.');
-      const typed = prompt(`Buy the ${service} label for order #${orderId()}? This charges your shipping account. Type BUY to confirm:`);
+      const idx = +(result.querySelector('input[name="slService"]:checked') || {}).value;
+      const rate = rates[idx];
+      if (!rate) return status('Pick a service first.');
+      const typed = prompt(`Buy the ${rate.service} label for order #${orderId()} for ${money(rate.cost)}? This charges your shipping account. Type BUY to confirm:`);
       if (typed !== 'BUY') return status('Label purchase cancelled — you must type BUY exactly.');
-      if (state.demo) return status(`Demo: ${service} label for order #${orderId()} would be bought. Nothing was charged.`);
+      if (state.demo) return status(`Demo: ${rate.service} label for order #${orderId()} would be bought. Nothing was charged.`);
       try {
         const r = await api32('shipping_label_buy', { method: 'POST',
-          body: { order_id: +orderId(), package: pkg(), service, confirm: 'BUY' } });
-        status(`Label bought${r.tracking ? ` — tracking ${r.tracking}` : ''}.`);
+          body: { order_id: +orderId(), package: pkg(), rate, confirm: 'BUY',
+            allow_pickup: allowPickup,
+            notify: mount.querySelector('#slNotify').checked,
+            mark_shipped: mount.querySelector('#slShipped').checked,
+            idem: 'sm-' + orderId() + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) } });
+        if (!r.ok) return status('Label purchase failed: ' + (r.error || 'unknown error'));
+        status(`Label bought — ${r.service || rate.service} ${money(r.cost ?? rate.cost)}${r.tracking ? ` — tracking ${r.tracking}` : ''}. Print/reprint in admin Orders > Edit labels panel.`);
         wireShippingLabel(mount);
       } catch (e) { status('Label purchase failed: ' + e.message); }
     };
@@ -1665,10 +1926,12 @@ function renderLogView(viewId, type, title, sub) {
           return;
         }
         items = r.items || [];
+        if (r.note) body.dataset.note = r.note; else delete body.dataset.note;
       } catch (e) { body.innerHTML = `<div class="notice">${esc(e.message)}</div>`; return; }
     }
     if (!unlocked() && items.length > 50) items = items.slice(0, 50);
     body.innerHTML = (unlocked() ? '' : '<p class="hint">Free edition shows the latest 50 log lines — Pro shows everything the store returns.</p>') +
+      (body.dataset.note ? `<div class="notice">${esc(body.dataset.note)}</div>` : '') +
       (items.length ? simpleTable(items.map(i => typeof i === 'string' ? { message: i } : i))
         : '<p class="muted">Log is empty.</p>');
   };
@@ -2215,19 +2478,13 @@ function renderCurrencies() {
 function renderTheme() {
   const mount = $('#tab-theme');
   const cur = prefs().theme;
-  const themes = [['zenx-navy', 'zenX Navy', 'The classic zenX look — navy ribbon, amber accents.'],
-    ['light', 'Light', 'Bright, plain, easy on a sunny shop counter.'],
-    ['dark', 'Dark', 'Dark workspace for evenings and dim offices.']];
+  const themes = THEMES;
   mount.innerHTML = viewHead('Theme', 'Pick how Store Manager looks on this computer. Saved automatically.') +
     '<div class="fav-grid">' + themes.map(([id, label, desc]) =>
       `<div class="fav-card theme-${id}"><button class="fav-open" data-theme-pick="${id}">
         <span class="ric">🎨</span><span>${label}${cur === id ? ' ✔' : ''}</span><small>${desc}</small>
        </button></div>`).join('') + '</div>';
-  mount.querySelectorAll('[data-theme-pick]').forEach(b => b.onclick = () => {
-    savePrefs({ theme: b.dataset.themePick });
-    applyTheme(); renderTheme();
-    status(`Theme set to ${b.textContent.trim().split('✔')[0].trim()}.`);
-  });
+  mount.querySelectorAll('[data-theme-pick]').forEach(b => b.onclick = () => setTheme(b.dataset.themePick));
 }
 async function loadProfiles() {
   try {
@@ -2273,7 +2530,7 @@ async function renderQuickSwitch() {
     const list = profiles.filter(p => p.name !== name);
     if (!unlocked() && list.length >= 1)
       return upgradeMsg('More than 1 store profile');
-    list.push({ name, storeUrl, token, adminPath: savedAdminPath(storeUrl) });
+    list.push({ name, storeUrl, token, adminPath: savedAdminPath(storeUrl), allowInsecureCert: !!($('#allowInsecureCert') && $('#allowInsecureCert').checked) });
     const r = await saveProfiles(list);
     renderQuickSwitch();
     status(`Profile “${name}” saved${r.encrypted ? ' (token encrypted)' : ' (local storage — no keychain available)'}.`);
@@ -2284,6 +2541,7 @@ async function renderQuickSwitch() {
     if (totalPending() && !confirm(`You have ${totalPending()} pending change(s) for the current store. Switching stores will discard them when the new store pulls. Continue?`)) return;
     $('#storeUrl').value = p.storeUrl;
     $('#token').value = p.token || '';
+    if ($('#allowInsecureCert')) $('#allowInsecureCert').checked = !!p.allowInsecureCert;
     if (p.adminPath) rememberAdminPath(p.storeUrl, normalizeAdminPath(p.adminPath, p.storeUrl));
     status(`Switching to “${p.name}” (${p.storeUrl})…`);
     try { await pullAll(); } catch (e) { status('Connect failed: ' + e.message); }
@@ -2304,6 +2562,7 @@ function renderConnWizard() {
       new views will tell you an update is needed.</li>
     <li><b>Store URL.</b> <input id="cwUrl" placeholder="https://yourstore.com" style="width:320px"
       value="${esc($('#storeUrl').value)}">
+      <label title="Only for a home/test box with a self-signed or incomplete https certificate"><input type="checkbox" id="cwInsecure" ${$('#allowInsecureCert') && $('#allowInsecureCert').checked ? 'checked' : ''}> Local / self-signed certificate</label>
       <button id="cwTest">Test connection (ping)</button> <span class="muted" id="cwTestResult"></span></li>
     <li><b>Access token.</b> In Zen Cart admin go to <b>Tools → zenX Store Manager</b> and generate a token.
       Paste it here: <input id="cwToken" type="password" placeholder="Access token" style="width:320px" autocomplete="off">
@@ -2319,7 +2578,7 @@ function renderConnWizard() {
     if (!url) return status('Enter the store URL first.');
     out.textContent = 'Pinging…';
     try {
-      const r = await window.zenx.api({ storeUrl: url, token: mount.querySelector('#cwToken').value.trim() || $('#token').value.trim(), action: 'ping' });
+      const r = await window.zenx.api({ storeUrl: url, token: mount.querySelector('#cwToken').value.trim() || $('#token').value.trim(), allowInsecureCert: !!mount.querySelector('#cwInsecure').checked, action: 'ping' });
       out.textContent = `✔ Reached ${r.store || 'the store'}${r.features && r.features.store_manager_version ? ` (plugin v${r.features.store_manager_version})` : ''}.`;
     } catch (e) {
       out.textContent = '✘ ' + e.message + ' — check the URL, that the plugin is installed/enabled, and the token.';
@@ -2327,6 +2586,7 @@ function renderConnWizard() {
   };
   mount.querySelector('#cwConnect').onclick = async () => {
     $('#storeUrl').value = mount.querySelector('#cwUrl').value.trim();
+    if ($('#allowInsecureCert')) $('#allowInsecureCert').checked = !!mount.querySelector('#cwInsecure').checked;
     const tok = mount.querySelector('#cwToken').value.trim();
     if (tok) $('#token').value = tok;
     try { await pullAll(); switchTab('categories'); }
@@ -2338,6 +2598,9 @@ function renderPreferences() {
   const p = prefs();
   mount.innerHTML = viewHead('Preferences', 'Saved on this computer.') + `
   <div class="addform" style="align-items:start;flex-direction:column">
+    <label>Theme <select id="pfTheme">${THEMES.map(([id, label]) =>
+      `<option value="${id}" ${p.theme === id ? 'selected' : ''}>${label}</option>`).join('')}</select>
+      <span class="hint">Also pickable anytime from the 🎨 picker at the top of the window or Settings → Theme. Applies right away.</span></label>
     <label>Product grid page size <input id="pfPageSize" type="number" min="50" max="5000" step="50" value="${esc(p.pageSize)}" style="width:110px"></label>
     <label><input type="checkbox" id="pfConfirm" ${p.confirmPush ? 'checked' : ''}> Ask for confirmation before pushing/posting changes</label>
     <label>Admin path (Links → Open Admin) <input id="pfAdminPath" value="${esc(savedAdminPath($('#storeUrl').value.trim()))}" placeholder="e.g. admin" style="width:220px">
@@ -2351,8 +2614,10 @@ function renderPreferences() {
         `<option value="${f}" ${p.resizeFormat === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
     <button id="pfSave" class="primary">Save preferences</button>
   </div>`;
+  mount.querySelector('#pfTheme').onchange = e => setTheme(e.target.value);
   mount.querySelector('#pfSave').onclick = () => {
     savePrefs({
+      theme: mount.querySelector('#pfTheme').value,
       pageSize: Math.max(50, parseInt(mount.querySelector('#pfPageSize').value, 10) || 500),
       confirmPush: mount.querySelector('#pfConfirm').checked,
       adminPath: normalizeAdminPath(mount.querySelector('#pfAdminPath').value, $('#storeUrl').value.trim()),
@@ -2372,6 +2637,7 @@ function renderPreferences() {
     if (typeof lastResizeOpts !== 'undefined')
       lastResizeOpts = { enabled: prefs().resizeEnabled, maxWidth: prefs().resizeMaxW,
         maxHeight: prefs().resizeMaxH, quality: prefs().resizeQuality, format: prefs().resizeFormat };
+    applyTheme();
     applyFilter();
     status('Preferences saved.');
   };
@@ -2635,6 +2901,8 @@ const FAQ = [
    'The token is the key this app uses to talk to your store plugin. Generating a new token in Zen Cart admin invalidates the old one immediately — every computer using the old token must be updated with the new one, or it will stop connecting. Treat the token like a password.'],
   ['Connecting', 'It says the plugin is not installed, or a view says my plugin is older. What do I do?',
    'Core views work with older plugin versions. Newer views (Email Templates, SaleMaker, Users & Permissions, Tools, and so on) need the zenX Store Manager plugin v3.2.0 on the store. Update the plugin in Zen Cart, then Connect / Pull again. If nothing connects at all, check the store URL is https, the plugin is enabled, and the token is current.'],
+  ['Connect fails with \'unable to verify the first certificate\' on my home/test box',
+   'That is the https certificate on the test box (self-signed, or the chain is incomplete), not the plugin or token. Tick "Local / self-signed certificate" at the top of the window (or in Settings → Connection Wizard) and Connect again. Plain http:// is also accepted for localhost, .local names and private LAN addresses. Leave the box unticked for a live store — a live store should have a proper certificate.'],
   ['Connecting', 'What is Demo mode?',
    'Press Demo (top of the window) to click through every view with sample data — no store needed. Demo edits stay on this computer and pushes are disabled. It is the safe way to learn the app or show it to someone.'],
   ['Connecting', 'Staging vs live — how do I avoid pushing to the wrong store?',
@@ -2927,7 +3195,7 @@ function renderView32(tab) {
   }
 }
 function buildViews32() {
-  applyTheme();
+  wireThemePicker();
   buildRibbon();
   wirePromo();
   const printNow = $('#printNow');
@@ -2942,6 +3210,7 @@ function buildViews32() {
 
 if (typeof module !== 'undefined') {
   module.exports = { RIBBON_TABS, VIEW_DEFS, ALL_VIEW_IDS, toggleFavorite, moveFavorite,
+    searchOrderProducts, productAttributeGroups, attributeAdjustment, orderItemFromProduct,
     ordersOverTime, additionalReports, customReport, sqlKind, nextRunFor, taskDue, isSensitiveKey,
-    normalizeMeta, FAQ, diagRows, ebayRows, qbIif, qbCsvRows, normalizeAdminPath };
+    normalizeMeta, normalizeOrderStatuses, normalizeOrderDetail, THEMES, FAQ, diagRows, ebayRows, qbIif, qbCsvRows, normalizeAdminPath };
 }

@@ -1,19 +1,23 @@
 <!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' https: data:; frame-src 'self' about: data: blob:">
-<title>zenX Store Manager 3.2.8</title><link rel="stylesheet" href="style.css"></head>
+<title>zenX Store Manager 3.2.19</title><link rel="stylesheet" href="style.css"></head>
 <body>
 <header id="titlebar">
   <div class="brand"><div class="mark">zX</div>
-    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.2.8</span></h1><span id="storeLabel">Not connected</span></div>
+    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.2.19</span></h1><span id="storeLabel">Not connected</span></div>
   </div>
   <div class="connect">
     <input id="storeUrl" placeholder="https://yourstore.com" spellcheck="false">
     <input id="token" type="password" placeholder="Access token from Zen Cart admin">
+    <label class="insecure-cert" title="Only for a home/test box whose https certificate is self-signed or incomplete. Leave unticked for a live store."><input type="checkbox" id="allowInsecureCert"> Local / self-signed certificate</label>
   </div>
   <button id="connectBtn" class="primary">⇩ Connect / Pull</button>
   <button id="demoBtn">▶ Demo</button>
   <button id="pushBtn" class="primary" disabled>⇪ Push products</button>
   <span id="changedBadge"></span>
+  <label class="theme-pick" title="Theme — also in Settings → Theme and Settings → Preferences">🎨 <select id="themeSelect" aria-label="Theme">
+    <option value="zenx-navy">zenX Navy</option><option value="light">Light</option><option value="dark">Dark</option>
+  </select></label>
   <button id="helpBtn" title="Help / FAQ">❓ Help</button>
 </header>
 <nav id="ribbon" aria-label="Store Manager ribbon">
@@ -53,7 +57,7 @@
       <p id="productViewSub" class="muted"></p></div>
     </div>
     <div class="toolbar">
-      <input id="search" placeholder="Search name, model, manufacturer…">
+      <input id="search" placeholder="Search name, model, manufacturer, barcode…">
       <select id="statusFilter"><option value="">All statuses</option><option value="1">Active</option><option value="0">Inactive</option></select>
       <select id="catFilter"><option value="">All categories</option></select>
       <select id="productFormat" title="Export / import format">
@@ -76,8 +80,8 @@
       <button id="bulkCatBtn">Assign</button>
     </div>
     <div class="gridwrap tall"><table id="grid"><thead><tr>
-      <th><input type="checkbox" id="checkAll"></th><th>ID</th><th>Image</th><th>Model</th><th>Name</th><th>Manufacturer</th>
-      <th>Price $</th><th>Qty</th><th>Weight</th><th>Active</th><th>Free ship</th><th>Call price</th><th>Categories</th><th>Modified</th>
+      <th><input type="checkbox" id="checkAll"></th><th>ID</th><th>Image</th><th>Model</th><th>Name</th><th class="barcode">Barcode</th>
+      <th>Manufacturer</th><th>Price $</th><th>Qty</th><th>Weight</th><th>Active</th><th>Free ship</th><th>Call price</th><th>Categories</th><th>Modified</th>
     </tr></thead><tbody></tbody></table></div>
     <p class="hint">Edit cells directly — changed rows highlight. Click a row to inspect it on the right (every product database field is editable there); drag a row onto the category tree to assign it. Nothing reaches the store until you press <b>Push products</b> (other views have their own Push buttons). Work offline anytime; your pulled store and pending edits are saved on this computer. Import (CSV/XML/Excel) matches by <b>id</b> first, then <b>model</b>; columns: id, model, name, price, quantity, weight, status, free_shipping, call_for_price, image, categories (IDs separated by |).</p>
    </div>
@@ -107,7 +111,7 @@
   <section id="tab-emailtemplates" hidden></section>
   <section id="tab-importexport" hidden></section>
   <section id="tab-storelanguage" hidden></section>
-  <section id="tab-shipping" hidden><div class="view-head"><div><h2>Shipping</h2><p class="muted">Shipping, payment and order-total module settings, zones and tax rates.</p></div></div></section>
+  <section id="tab-shipping" hidden><div class="view-head"><div><h2>Module Settings</h2><p class="muted">Shipping, payment and order-total module settings, zones and tax rates.</p></div></div></section>
   <section id="tab-reports" hidden></section>
   <section id="tab-additionalreports" hidden></section>
   <section id="tab-customreports" hidden></section>
@@ -170,7 +174,7 @@
   <p class="hint" id="licBuyNote">zenX Store Manager is fully unlocked for everyone — no trial, no popup, no limits. A license key is optional; existing keys still verify and show your name. One key can be used on your multiple computers.</p>
   <strong>Everything is included — fully unlocked</strong>
   <ul>
-    <li>Manufacturers, Options, Featured, Specials, Coupons, SaleMaker, Product Types, Email Templates, Store Language, Shipping, Store Configuration Advanced</li>
+    <li>Manufacturers, Options, Featured, Specials, Coupons, SaleMaker, Product Types, Email Templates, Store Language, Module Settings, Store Configuration Advanced</li>
     <li>Users &amp; Permissions, Locations &amp; Taxes, Currencies, backup restore, automated backup, Raw Table Editor, Custom SQL</li>
     <li>Scheduled tasks, automated product import, eBay listing export, QuickBooks export (hidden when Zen Books is installed), zenX Books</li>
     <li>Drag-and-drop category moves and product assignment, auto-resize on upload, multiple store profiles</li>

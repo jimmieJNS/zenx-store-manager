@@ -165,3 +165,100 @@ assert.ok(demo.option_values.every(v => v.option_name), 'demo values have option
 assert.strictEqual(demo.option_values.filter(v => v.name === '- Please Choose -').length, 2);
 
 console.log('views32 tests passed (ribbon, favorites, reports, SQL guard, demo coverage, FAQ)');
+
+// Order product picker searches the whole catalog (retched 10k / JNS 60k),
+// not just the first 2,000 dropdown rows.
+{
+  const catalog = Array.from({ length: 60000 }, (_, i) => ({
+    id: i + 1, model: 'SKU-' + (i + 1), name: 'Product ' + (i + 1),
+    manufacturer: 'Maker ' + (i % 50), barcode: '900000' + (i + 1), price: 10 }));
+  catalog.push({ id: 99999, model: 'RETCHED-1', name: 'Far Down The List',
+    manufacturer: 'Acme', barcode: '123456789012', price: 42 });
+  const byModel = V.searchOrderProducts(catalog, 'RETCHED-1');
+  assert.strictEqual(byModel.items[0].id, 99999);
+  const byBarcode = V.searchOrderProducts(catalog, '123456789012');
+  assert.strictEqual(byBarcode.items[0].model, 'RETCHED-1');
+  const byTokens = V.searchOrderProducts(catalog, 'far list');
+  assert.strictEqual(byTokens.total, 1);
+  const capped = V.searchOrderProducts(catalog, 'Product', 50);
+  assert.strictEqual(capped.items.length, 50);
+  assert.ok(capped.total >= 60000);
+  assert.strictEqual(V.searchOrderProducts(catalog, '').total, catalog.length);
+}
+
+// Attribute selectors: grouped by option, price adjustments applied once.
+{
+  const attrs = [
+    { id: 1, products_id: 7, option: 'Color', value: 'Red', price: '0', prefix: '+', sort_order: 1 },
+    { id: 2, products_id: 7, option: 'Color', value: 'Blue', price: '5', prefix: '+', sort_order: 2 },
+    { id: 3, products_id: 7, option: 'Size', value: 'Small', price: '2', prefix: '-', sort_order: 1 },
+    { id: 4, products_id: 8, option: 'Color', value: 'Green', price: '0', prefix: '+', sort_order: 1 }
+  ];
+  const groups = V.productAttributeGroups(attrs, 7);
+  assert.deepStrictEqual(groups.map(g => g.option), ['Color', 'Size']);
+  const item = V.orderItemFromProduct(
+    { id: 7, model: 'M7', name: 'Widget', price: 100 }, 2,
+    [groups[0].values[1], groups[1].values[0]]);
+  assert.strictEqual(item.price, 103);       // 100 + 5 - 2, shown on the line
+  assert.strictEqual(item.base_price, 100);  // server adds adjustments itself
+  assert.strictEqual(item.attributes, 'Color: Blue; Size: Small');
+  assert.strictEqual(V.attributeAdjustment(item.attrSelections), 3);
+}
+
+// Dec 19 (retched + Jimmie): blank status dropdown + $0 order editor.
+// catalog_meta raw status rows must not blank the dropdown.
+{
+  const raw = [
+    { orders_status_id: 1, orders_status_name: 'Pending', language_id: 1 },
+    { orders_status_id: 2, orders_status_name: 'Processing', language_id: 1 },
+    { orders_status_id: 2, orders_status_name: 'Processing', language_id: 1 },
+    { orders_status_id: 3, orders_status_name: '', language_id: 1 }];
+  assert.deepStrictEqual(V.normalizeOrderStatuses(raw),
+    [{ id: 1, name: 'Pending' }, { id: 2, name: 'Processing' }]);
+  assert.deepStrictEqual(V.normalizeOrderStatuses([{ id: 1, name: 'Pending' }]),
+    [{ id: 1, name: 'Pending' }]);
+  assert.deepStrictEqual(V.normalizeMeta({ order_statuses: raw }).order_statuses,
+    [{ id: 1, name: 'Pending' }, { id: 2, name: 'Processing' }]);
+  // Raw order_detail rows -> editor fields, real totals (order 22804 shape).
+  const d = V.normalizeOrderDetail({
+    order: { orders_id: 22804, customers_id: 5, customers_name: 'Sam',
+      customers_email_address: 'sam@example.com', date_purchased: '2026-12-15',
+      orders_status: 2, status_name: 'Processing', payment_method: 'Credit Card',
+      shipping_module: 'UPS Ground', order_total: '657.29' },
+    products: [{ products_id: 9, products_name: 'Orcon roll', products_model: '12132',
+      products_quantity: '15', final_price: '40.0000',
+      attributes: [{ products_options: 'Color', products_options_value: 'Red' }] }],
+    totals: [{ title: 'Sub-Total:', value: '600.00', class: 'ot_subtotal' },
+      { title: 'UPS Ground:', value: '57.29', class: 'ot_shipping' },
+      { title: 'Total:', value: '657.29', class: 'ot_total' }],
+    history: [{ date_added: '2026-12-15', status_name: 'Processing', comments: 'hi' }] });
+  assert.strictEqual(d.order.customer, 'Sam');
+  assert.strictEqual(d.order.status, 'Processing');
+  assert.strictEqual(d.products[0].name, 'Orcon roll');
+  assert.strictEqual(d.products[0].qty, 15);
+  assert.strictEqual(d.products[0].price, 40);
+  assert.strictEqual(d.products[0].attributes, 'Color: Red');
+  assert.strictEqual(d.products[0].qty * d.products[0].price +
+    d.totals.find(t => t.class === 'ot_shipping').value, 657.29);
+  assert.deepStrictEqual(d.history,
+    [{ Date: '2026-12-15', Status: 'Processing', Comments: 'hi' }]);
+}
+
+// v3.2.15: barcode column must fit a full 12-14 digit barcode (was squeezed
+// to the generic 64px cell, showing only ~7 digits), and theme must be
+// pickable from the title bar + Preferences, not only Settings → Theme.
+{
+  const fs = require('fs');
+  const css = fs.readFileSync(__dirname + '/../src/style.css', 'utf8');
+  const html = fs.readFileSync(__dirname + '/../src/index.html', 'utf8');
+  const app = fs.readFileSync(__dirname + '/../src/app.js', 'utf8');
+  const views = fs.readFileSync(__dirname + '/../src/views32.js', 'utf8');
+  const m = css.match(/td\.barcode input\{min-width:(\d+)px/);
+  assert.ok(m && +m[1] >= 150, 'barcode input min-width fits full barcode');
+  assert.ok(app.includes('class="barcode"><input data-f="barcode"'), 'barcode cell class');
+  assert.ok(html.includes('id="themeSelect"'), 'title-bar theme picker');
+  assert.ok(views.includes('id="pfTheme"'), 'Preferences theme picker');
+  assert.deepStrictEqual(V.THEMES.map(t => t[0]), ['zenx-navy', 'light', 'dark']);
+  const pkg = require('../package.json');
+  assert.ok(html.includes('v' + pkg.version), 'displayed version matches package version');
+}

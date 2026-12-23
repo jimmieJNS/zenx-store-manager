@@ -397,6 +397,37 @@
         ],
         note: 'Demo labels — connect a store with zenX Shipping for live labels.'
       },
+      melio: {
+        ok: true, available: true, version: 'v1.0.0',
+        settings: { enabled: '0', environment: 'sandbox', default_rail: 'ach',
+          api_key_set: false, webhook_secret_set: false, require_approval: '1' },
+        counts: { draft: 1, approved: 1, sent: 0, paid: 0, failed: 0, open_bills: 2 },
+        open_bills: [
+          { bill_id: 21, vendor_id: 5, vendor_name: 'Gundlach', invoice_number: 'INV-1042', due_date: '2026-12-28', balance_cents: 71910 },
+          { bill_id: 22, vendor_id: 6, vendor_name: 'Taylor Tools', invoice_number: 'INV-2210', due_date: '2027-01-02', balance_cents: 125000 }
+        ],
+        payments: [
+          { payment_id: 2, bill_id: 19, vendor_name: 'Boone', invoice_number: 'INV-881', amount_cents: 45200, rail: 'ach', status: 'approved', created_by: 'Demo' },
+          { payment_id: 1, bill_id: 18, vendor_name: 'SFI', invoice_number: 'INV-770', amount_cents: 98350, rail: 'ach', status: 'draft', created_by: 'Demo' }
+        ],
+        audit: [ { created_at: '2026-12-22 20:40', admin_name: 'Demo', action: 'draft_created', detail: 'Local draft only, nothing sent.' } ]
+      },
+      checkComposer: {
+        ok: true, available: true,
+        settings: { enabled: '1', payee_name: 'Demo Flooring Co', check_style: 'voucher_top', require_confirmations: '1' },
+        counts: { awaiting: 1, printed: 1, deposited: 1, cleared: 3, returned: 0, voided: 0 },
+        awaiting: [
+          { orders_id: 22849, customers_name: 'Patrick Example', order_total: 8910.92, date_purchased: '2026-12-22 19:24', draft_number: null, draft_status: null }
+        ],
+        drafts: [
+          { draft_id: 3, draft_number: 1003, orders_id: 22840, customer_name: 'Jane Example', payee_name: 'Demo Flooring Co', amount: 1240.00, status: 'deposited', expected_clear_date: '2026-12-29', printed_at: '2026-12-22 10:05', printed_by: 'Demo' },
+          { draft_id: 2, draft_number: 1002, orders_id: 22831, customer_name: 'Bob Example', payee_name: 'Demo Flooring Co', amount: 860.50, status: 'printed', printed_at: '2026-12-22 09:12', printed_by: 'Demo' }
+        ],
+        clients: [ { client_id: 1, name: 'Patrick Example' } ],
+        banks: [ { bank_id: 1, name: 'Example Bank' } ],
+        payees: [ { payee_id: 1, name: 'Demo Flooring Co' } ],
+        recurring: []
+      },
       plugins: [
         { id: 'zenx_shipping', name: 'zenX Shipping', version: '1.0.0', status: 'enabled', type: 'zenX', source: 'zc_plugins', author: 'JNS Flooring', description: 'ShipStation rates, freight and pickup at checkout' },
         { id: 'zen_books', name: 'Zen Books', version: '1.0.0', status: 'enabled', type: 'zenX', source: 'zc_plugins', author: 'JNS Flooring', description: 'Accounts, bills, register and payroll inside Zen Cart' },
@@ -414,7 +445,7 @@
         { id: 'ot_coupon', name: 'Discount Coupon', version: '1.0.0', status: 'enabled', type: 'core-module', source: 'modules/order_total', author: 'Zen Cart', description: 'Coupon order total' }
       ],
       pluginSummary: { total: 14, enabled: 13, zenx: 6, third_party: 5, core_modules: 3 },
-      pluginFeatures: { zen_books: true, floorum: true, forum_pro: true, house_credit: true, abandoned_cart: true, adhesive_expiry: false, order_payments: true, store_manager_version: '3.2.0',
+      pluginFeatures: { zen_books: true, check_composer: true, melio_payouts: true, recurring_bills: true, payment_fee: true, floorum: true, forum_pro: true, house_credit: true, abandoned_cart: true, adhesive_expiry: false, order_payments: true, store_manager_version: '3.2.0',
         capabilities: ['products', 'categories', 'orders', 'books', 'plugins', 'media-resize', 'email-templates', 'catalog-meta', 'tools', 'users'] }
 
     };

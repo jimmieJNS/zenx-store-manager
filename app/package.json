@@ -35,12 +35,14 @@
     },
     "appImage": {
       "artifactName": "zenX-Store-Manager-${version}-x86_64.${ext}"
-    }
+    },
+    "afterPack": "build/afterPack.js"
   },
   "description": "zenX Store Manager for Zen Cart \u2014 eMagicOne-style desktop manager with Favorites/Store/Reports/Tools/Addons/Settings/Links ribbon: categories & products, orders, customers, email templates, SaleMaker, taxes, currencies, users & permissions, backup/restore, diagnostics, raw table editor, custom SQL, scheduled tasks, integrations, plugin detection and zenX Books. Fully unlocked Pro for everyone \u2014 no trial, no popup, no limits. All product database fields editable.",
   "devDependencies": {
     "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "resedit": "^3.1.1"
   },
   "license": "GPL-2.0-only",
   "main": "src/main.js",
@@ -51,5 +53,5 @@
     "test": "node test/csv.test.js && node test/formats.test.js && node test/helpers.test.js && node test/license.test.js && node test/views32.test.js",
     "dist:linux": "electron-builder --linux AppImage --x64"
   },
-  "version": "3.2.8"
+  "version": "3.2.19"
 }
