@@ -21,6 +21,7 @@ const state = {
   zones: [], zoneDetail: [], reports: null,
   books: null,                 // zenX Books payload (action=books) or null
   melio: null,                 // zenX Melio Payouts payload (action=melio)
+  security: null,              // ping security block (token expiry, step-up enrolled)
   checkComposer: null,         // zenX Check Composer payload (action=check_composer)
   meta: { product_types: [], salemakers: [], languages: [], currencies: [], tax_classes: [],
     tax_rates: [], geo_zones: [], countries: [], order_statuses: [] },
@@ -358,12 +359,14 @@ async function pushDataset(cfg) {
 // ---------- create / delete ----------
 async function refreshDataset(name) {
   const simple = { categories: 'categories', manufacturers: 'manufacturers', options: 'options',
-    option_values: 'option_values', coupons: 'coupons', specials: 'specials', featured: 'featured',
-    customers: 'customers' };
+    option_values: 'option_values', coupons: 'coupons', specials: 'specials', featured: 'featured' };
   if (simple[name]) { state[name] = (await api(simple[name])).items; return; }
+  if (name === 'customers') { state.customers = await pullPaged('customers', 'customers'); return; }
   if (name === 'orders') {
-    const r = await api('orders', { query: { limit: 1000 } });
-    state.orders = r.items; if (r.statuses) state.orderStatuses = normalizeOrderStatuses(r.statuses); return;
+    state.orders = await pullPaged('orders', 'orders', page => {
+      if (page.statuses) state.orderStatuses = normalizeOrderStatuses(page.statuses);
+    });
+    return;
   }
   if (['salemakers','currencies','languages','tax_rates','geo_zones'].includes(name)) {
     await refreshMeta(); return;
@@ -498,27 +501,54 @@ function buildTabs() {
   });
   // Options / Values / Attributes
   const optPanes = subTabs($('#tab-options'), [['options', 'Options'], ['values', 'Option Values'], ['attributes', 'Attributes']]);
+  const OPTION_TYPES = [[0, 'Dropdown'], [1, 'Text'], [2, 'Radio'], [3, 'Checkbox'], [4, 'File'], [5, 'Read-only']];
   buildGrid(optPanes.options, {
     key: 'options', rowDelete: true, deleteLabel: 'option', title: 'Options', dataset: 'options', rows: () => state.options,
-    cols: [C.id, C.name, C.sort, { k: 'type', label: 'Type', type: 'number', editable: true }],
-    hint: 'Option names (Color, Size…). Type: 0 = dropdown, 1 = text, 2 = radio, 3 = checkbox, 4 = file, 5 = read-only.',
+    cols: [C.id, C.name, C.sort, { k: 'type_id', label: 'Type', type: 'select', editable: true,
+      options: () => OPTION_TYPES.map(([v, label]) => ({ v, label })) }],
+    hint: 'Option names (Color, Size…) and how shoppers pick: Dropdown, Text, Radio, Checkbox, File or Read-only. Change the type, then Push options.',
     extraToolbar: el => {
       el.appendChild(addButton('＋ Add option', async () => {
         const name = prompt('New option name (e.g. Color):'); if (!name) return;
-        await createItem('options', { name }, { name, sort_order: 0, type: 0 }, 'option “' + name + '”');
+        const t = prompt('Option type — 0 Dropdown, 1 Text, 2 Radio, 3 Checkbox, 4 File, 5 Read-only:', '0');
+        if (t === null) return;
+        const typeId = parseInt(t, 10);
+        if (!(typeId >= 0 && typeId <= 5)) return status('Option type must be 0-5 — option not created.');
+        await createItem('options', { name, type_id: typeId },
+          { name, sort_order: 0, type_id: typeId, type: OPTION_TYPES[typeId][1] }, 'option “' + name + '”');
       }));
       el.appendChild(addButton('Delete selected', () => deleteSelected(grids.options, 'options', 'option'), 'danger'));
     }
   });
   buildGrid(optPanes.values, {
     key: 'option_values', rowDelete: true, deleteLabel: 'option value', title: 'Option values', dataset: 'option_values', rows: () => state.option_values,
-    cols: [C.id, { k: 'option_name', label: 'Option Name', cls: 'wide' },
+    cols: [C.id, { k: 'option_id', label: 'Option', type: 'select', editable: true, cls: 'wide',
+        options: () => [{ v: 0, label: '— not linked —' },
+          ...state.options.map(o => ({ v: o.id, label: o.name }))] },
       { k: 'name', label: 'Value Name', editable: true, cls: 'name' }, C.sort],
-    hint: 'The choices shoppers pick (Honey Pecan, 12x24…), with the option each value belongs to. Blank Option Name = not linked to any option yet. Search matches option name too.',
+    hint: 'The choices shoppers pick (Honey Pecan, 12x24…), each linked to its option. “— not linked —” values cannot be picked by any product — link them here, then Push option values. Search matches option name too.',
+    searchKeys: ['id', 'option_name', 'name'],
+    onEdit: (row, col) => {
+      if (col.k === 'option_id') {
+        const o = state.options.find(x => String(x.id) === String(row.option_id));
+        row.option_name = o ? o.name : '';
+        row.option_count = o ? 1 : 0;
+      }
+    },
     extraToolbar: el => {
       el.appendChild(addButton('＋ Add value', async () => {
-        const name = prompt('New option value (e.g. Honey Pecan):'); if (!name) return;
-        await createItem('option_values', { name }, { name, option_name: '', sort_order: 0 }, 'option value “' + name + '”');
+        if (!state.options.length)
+          return status('Add an option first (Options tab) — a value must belong to an option.');
+        const list = state.options.map(o => `${o.id} = ${o.name}`).join('\n');
+        const pick = prompt('Which option does this value belong to? Type its number:\n' + list,
+          String(state.options[0].id));
+        if (pick === null) return;
+        const opt = state.options.find(o => String(o.id) === pick.trim());
+        if (!opt) return status('No option with that number — value not created.');
+        const name = prompt(`New ${opt.name} value (e.g. Honey Pecan):`); if (!name) return;
+        await createItem('option_values', { name, option_id: +opt.id },
+          { name, option_id: +opt.id, option_name: opt.name, option_count: 1, sort_order: 0 },
+          'option value “' + name + '”');
       }));
       el.appendChild(addButton('Delete selected', () => deleteSelected(grids.option_values, 'option_values', 'option value'), 'danger'));
     }
@@ -531,7 +561,26 @@ function buildTabs() {
       { k: 'prefix', label: '+/-', editable: true },
       { k: 'weight', label: 'Weight +/-', type: 'number', editable: true },
       { k: 'weight_prefix', label: 'Wt +/-', editable: true }, C.sort],
-    hint: 'Per-product option pricing. Edit price/weight adjustments and sort order, then Push attributes. Search by model to find a product’s attributes.'
+    hint: 'Per-product option pricing. Edit price/weight adjustments and sort order, then Push attributes. Search by model to find a product’s attributes. Copy/Paste/Clear act on the whole product (all its attributes) and write to the store after confirmation — they are not Push edits.',
+    extraToolbar: el => {
+      const pickProduct = label => {
+        const q = prompt(label + ' — product model or ID:');
+        if (!q) return null;
+        const hit = state.products.find(x => String(x.id) === q.trim() ||
+          String(x.model).toLowerCase() === q.trim().toLowerCase());
+        if (!hit) status('No pulled product with model/ID “' + q.trim() + '” — pull products first, or use the product inspector.');
+        return hit || null;
+      };
+      el.appendChild(addButton('Copy attributes from product…', () => {
+        const p = pickProduct('Copy attributes from'); if (p) copyAttributesFlow(p);
+      }));
+      el.appendChild(addButton('Paste attributes to product…', async () => {
+        const p = pickProduct('Paste attributes to'); if (p) await pasteAttributesFlow([p]);
+      }));
+      el.appendChild(addButton('Clear all attributes for product…', async () => {
+        const p = pickProduct('Clear all attributes for'); if (p) await clearAttributesFlow([p]);
+      }, 'danger'));
+    }
   });
   // Media
   const mediaResize = document.createElement('div');
@@ -651,23 +700,31 @@ function buildTabs() {
       { k: 'total', label: 'Total' }, { k: 'currency', label: 'Currency' },
       { k: 'payment_method', label: 'Payment', cls: 'wide' },
       { k: 'shipping_method', label: 'Shipping', cls: 'wide' }],
-    hint: 'Change a status, type a comment for the ticked order, then Push orders — the customer gets the usual status email/history entry from the store. Most recent 1,000 orders.',
+    hint: 'Change a status, type a comment for the ticked order, tick “Email customer” if they should get a status email, then Push orders. Without the email tick, no email is sent. All orders are pulled (paged).',
     onEdit: row => {
       const s = state.orderStatuses.find(x => String(x.id) === String(row.status_id));
       if (s) row.status = s.name;
       const comment = $('#orderComment');
       if (comment && comment.value.trim()) row._comment = comment.value.trim();
+      const notify = $('#orderNotify');
+      row._notify = !!(notify && notify.checked);
     },
-    pickItem: r => ({ id: r.id, status_id: r.status_id, comment: r._comment || '' }),
+    pickItem: r => ({ id: r.id, status_id: r.status_id, comment: r._comment || '',
+      notify: !!r._notify }),
     extraToolbar: el => {
       const inp = document.createElement('input');
       inp.id = 'orderComment'; inp.placeholder = 'Comment for ticked order…'; inp.style.minWidth = '240px';
       el.appendChild(inp);
+      const nlab = document.createElement('label');
+      nlab.innerHTML = '<input type="checkbox" id="orderNotify"> Email customer on push';
+      el.appendChild(nlab);
       el.appendChild(addButton('Attach comment', () => {
         const sel = selectedRows(grids.orders);
         if (!sel.length) return status('Tick an order first, then attach the comment.');
         if (!inp.value.trim()) return status('Type a comment first.');
-        sel.forEach(r => { r._comment = inp.value.trim(); markPending(grids.orders, r); });
+        const notify = $('#orderNotify');
+        sel.forEach(r => { r._comment = inp.value.trim();
+          r._notify = !!(notify && notify.checked); markPending(grids.orders, r); });
         renderGrid(grids.orders);
         status(`Comment attached to ${sel.length} order(s). Push orders to send it with the status update.`);
       }));
@@ -682,7 +739,7 @@ function buildTabs() {
       { k: 'telephone', label: 'Telephone', editable: true },
       { k: 'newsletter', label: 'Newsletter', type: 'check', editable: true },
       { k: 'group', label: 'Group' }, { k: 'created', label: 'Joined' }],
-    hint: 'Fix names, phone numbers and newsletter signup, then Push customers. No passwords are ever pulled. Most recent 1,000 customers.'
+    hint: 'Fix names, phone numbers and newsletter signup, then Push customers. No passwords are ever pulled. All customers are pulled (paged).'
   });
   // Configuration
   buildGrid($('#tab-configuration'), {
@@ -896,18 +953,17 @@ function renderProducts() {
     <td class="barcode"><input data-f="barcode" value="${esc(p.barcode || '')}" placeholder="No barcode" title="${esc(p.barcode || 'No barcode')}" spellcheck="false"></td>
     <td>${esc(p.manufacturer)}</td>
     <td><input data-f="price" type="number" step="0.01" min="0" value="${(+p.price).toFixed(2)}"></td>
-    <td><input data-f="quantity" type="number" step="1" value="${p.quantity}"></td>
+    <td><input data-f="quantity" type="number" step="any" value="${p.quantity}"></td>
     <td><input data-f="weight" type="number" step="0.01" min="0" value="${p.weight}"></td>
     <td><input data-f="status" type="checkbox" ${+p.status ? 'checked' : ''}></td>
-    <td><input data-f="free_shipping" type="checkbox" ${+p.free_shipping ? 'checked' : ''}></td>
+    <td><select data-f="free_shipping" title="Shipping: Normal / Always free / Special / Never free">${[0,1,2,3].map(v => `<option value="${v}" ${+p.free_shipping === v ? 'selected' : ''}>${['Normal','Always free','Special','Never free'][v]}</option>`).join('')}</select></td>
     <td><input data-f="call_for_price" type="checkbox" ${+p.call_for_price ? 'checked' : ''}></td>
     <td title="${esc(p.categories)}">${esc(String(p.categories || '').split('|').filter(Boolean).map(catName).join(', '))}</td>
     <td>${esc(p.last_modified || '')}</td></tr>`).join('');
-  document.querySelectorAll('#grid tbody input[data-f]').forEach(inp => inp.addEventListener('change', () => {
+  document.querySelectorAll('#grid tbody input[data-f], #grid tbody select[data-f]').forEach(inp => inp.addEventListener('change', () => {
     const tr = inp.closest('tr'), p = state.products.find(x => String(x.id) === tr.dataset.id), f = inp.dataset.f;
-    p[f] = ['status','free_shipping','call_for_price'].includes(f) ? (inp.checked ? 1 : 0)
-      : ['price','weight'].includes(f) ? +inp.value
-      : f === 'quantity' ? parseInt(inp.value || 0, 10) : inp.value;
+    p[f] = f === 'free_shipping' ? +inp.value : ['status','call_for_price'].includes(f) ? (inp.checked ? 1 : 0)
+      : ['price','weight','quantity'].includes(f) ? +inp.value || 0 : inp.value;
     tr.classList.add('changed'); markChanged(p);
     if (String(state.selectedProductId) === String(p.id)) renderInspector();
   }));
@@ -938,6 +994,207 @@ function bulk(fn, label) {
       ? ` — free edition bulk-edits ${cap} at a time, the other ${allSel.length - sel.length} were left alone (Pro is unlimited).`
       : '. Press Push products when ready.'));
 }
+
+
+// ---------- gaps build: product clone/copy-paste + attribute copy/clear ----------
+// Clone and attribute writes go straight to the store through the token
+// bridge (they create/delete rows, so they are not pending/Push edits) —
+// every flow confirms first and says so. Demo mode does the same locally.
+const attrClipboard = () => lsGet('zenx-attr-clipboard-v1', null);
+function productAttrsLocal(id) {
+  return state.attributes.filter(a => String(a.products_id) === String(id));
+}
+async function cloneOneProduct(p, model, name, statusVal) {
+  if (state.demo) {
+    const id = state.products.reduce((m, r) => Math.max(m, +r.id || 0), 0) + 1;
+    const copy = { ...p, id, model, name: name || p.name, status: statusVal,
+      barcode: '', date_added: new Date().toISOString().slice(0, 10),
+      last_modified: new Date().toISOString().slice(0, 10) };
+    state.products.push(copy);
+    let attrId = state.attributes.reduce((m, r) => Math.max(m, +r.id || 0), 0);
+    for (const a of productAttrsLocal(p.id))
+      state.attributes.push({ ...a, id: ++attrId, products_id: id, model });
+    for (const s of state.specials.filter(x => String(x.products_id) === String(p.id)))
+      state.specials.push({ ...s, id: state.specials.reduce((m, r) => Math.max(m, +r.id || 0), 0) + 1,
+        products_id: id, model, name: copy.name });
+    for (const f of state.featured.filter(x => String(x.products_id) === String(p.id)))
+      state.featured.push({ ...f, id: state.featured.reduce((m, r) => Math.max(m, +r.id || 0), 0) + 1,
+        products_id: id, model, name: copy.name });
+    state.media.push({ id, model, name: copy.name, image: copy.image,
+      manufacturer: copy.manufacturer, status: statusVal });
+    return { id, model, copied: { attributes: productAttrsLocal(id).length }, demo: true };
+  }
+  const r = await api('product_clone', { method: 'POST', body: {
+    id: p.id, model, name: name || undefined, status: statusVal,
+    copy_categories: true, copy_attributes: true, copy_meta: true,
+    copy_specials: true, copy_featured: true } });
+  const copy = { ...p, id: r.id, model: r.model, name: name || p.name,
+    status: r.status, barcode: '' };
+  state.products.push(copy);
+  state.media.push({ id: r.id, model: r.model, name: copy.name, image: copy.image,
+    manufacturer: copy.manufacturer, status: r.status });
+  // Pull the clone's real attribute rows so the Attributes grid is honest.
+  try {
+    const attrs = await api('product_attributes', { query: { id: r.id } });
+    for (const a of attrs.items || [])
+      state.attributes.push({ ...a, model: r.model });
+  } catch {}
+  await refreshDataset('specials').catch(() => {});
+  await refreshDataset('featured').catch(() => {});
+  return r;
+}
+async function cloneProductFlow(p) {
+  if (!p) return status('Select a product first.');
+  const model = prompt(`Clone “${p.name}” (${p.model || 'no model'}) — new model/SKU for the copy:`,
+    cloneModelSuggestion(p.model, state.products.map(x => x.model)));
+  if (model === null) return;
+  if (!model.trim()) return status('Clone cancelled — the copy needs its own model.');
+  if (state.products.some(x => String(x.model).toLowerCase() === model.trim().toLowerCase()))
+    return status(`Model “${model.trim()}” already exists in the pulled catalog — pick a different model.`);
+  const name = prompt('Name for the copy:', p.name);
+  if (name === null) return;
+  const statusAnswer = prompt('Start the clone Active or Inactive? (inactive is safer — turn it on when ready)',
+    'inactive');
+  if (statusAnswer === null) return;
+  const statusVal = /^a/i.test(statusAnswer.trim()) ? 1 : 0;
+  if (!confirm(`Clone ${p.model || p.name} → ${model.trim()} (${statusVal ? 'ACTIVE' : 'inactive'})${state.demo ? ' in demo data' : ' on the store now'}?\n\n` +
+    'Copies: all product fields, descriptions (every language), meta tags, categories, ' +
+    'attributes, quantity discounts, cross-sells, specials and featured rows. ' +
+    'Image reference is shared (same picture/gallery). Barcode is cleared. ' +
+    'Reviews and orders are never copied.')) return;
+  const r = await cloneOneProduct(p, model.trim(), name.trim(), statusVal);
+  renderAll(); saveCache(); selectProduct(r.id);
+  const c = r.copied || {};
+  status(`${state.demo ? 'Demo: cloned' : 'Cloned'} ${p.model || p.name} → ${r.model} (new id ${r.id}, ` +
+    `${statusVal ? 'active' : 'inactive'}; ${c.attributes ?? 0} attribute(s), ` +
+    `${c.categories ?? '—'} categor${c.categories === 1 ? 'y' : 'ies'}, ` +
+    `${c.specials ?? 0} special(s), ${c.featured ?? 0} featured).` +
+    ((r.notes || []).length ? ' ' + r.notes.join('; ') + '.' : ''));
+}
+async function cloneSelectedFlow() {
+  const sel = selectedProducts().filter(Boolean);
+  if (!sel.length) {
+    const p = selectedProduct();
+    if (p) return cloneProductFlow(p);
+    return status('Tick product(s) to clone, or click one product first.');
+  }
+  if (sel.length === 1) return cloneProductFlow(sel[0]);
+  const suffix = prompt(`Clone ${sel.length} ticked products — suffix added to each model:`, '-COPY');
+  if (suffix === null || !suffix.trim()) return status('Clone cancelled — a model suffix is required.');
+  const statusAnswer = prompt('Start the clones Active or Inactive?', 'inactive');
+  if (statusAnswer === null) return;
+  const statusVal = /^a/i.test(statusAnswer.trim()) ? 1 : 0;
+  if (!confirm(`Clone ${sel.length} products with suffix “${suffix.trim()}” (${statusVal ? 'ACTIVE' : 'inactive'})` +
+    `${state.demo ? ' in demo data' : ' on the store now'}? Each copy gets descriptions, categories, attributes, meta, specials and featured rows; barcodes are cleared.`)) return;
+  const done = [], failed = [];
+  for (const p of sel) {
+    try {
+      const model = cloneModelSuggestion(String(p.model || 'PRODUCT') +
+        (suffix.trim() === '-COPY' ? '' : suffix.trim()),
+        state.products.map(x => x.model));
+      const r = await cloneOneProduct(p, model, p.name, statusVal);
+      done.push(r.model);
+    } catch (e) { failed.push(`${p.model}: ${e.message}`); }
+  }
+  renderAll(); saveCache();
+  status(`Cloned ${done.length} product(s): ${done.join(', ')}.` +
+    (failed.length ? ` Failed: ${failed.join('; ')}` : ''));
+}
+function copyAttributesFlow(p) {
+  if (!p) return status('Select a product first.');
+  const local = productAttrsLocal(p.id);
+  lsSet('zenx-attr-clipboard-v1', { sourceId: p.id, sourceModel: p.model || '',
+    sourceName: p.name || '', count: local.length,
+    demoAttrs: state.demo ? local.map(a => ({ ...a })) : null,
+    copiedAt: new Date().toISOString() });
+  status(`Copied attributes from ${p.model || p.name}` +
+    (local.length ? ` (${local.length} in the pulled data)` : ' (count refreshes on paste)') +
+    '. Now tick target product(s) — or click one — and press Paste attributes.');
+  renderInspector();
+}
+async function pasteAttributesFlow(targets) {
+  const clip = attrClipboard();
+  if (!clip) return status('Nothing copied yet — select the source product and press Copy attributes first.');
+  const list = (targets || []).filter(Boolean)
+    .filter(p => String(p.id) !== String(clip.sourceId));
+  if (!list.length)
+    return status('Tick target product(s) (not the source), or click a target product, then Paste attributes.');
+  const modeAnswer = prompt(
+    `Paste attributes from ${clip.sourceModel || clip.sourceName} onto ${list.length} product(s): ` +
+    `${list.map(p => p.model || p.name).slice(0, 6).join(', ')}${list.length > 6 ? '…' : ''}\n\n` +
+    'Type REPLACE to wipe each target\'s current attributes first, or MERGE to add only missing option/value pairs:',
+    'replace');
+  if (modeAnswer === null) return;
+  const mode = /^m/i.test(modeAnswer.trim()) ? 'merge' : 'replace';
+  if (!confirm(`${mode === 'replace' ? 'REPLACE' : 'MERGE'} attributes on ${list.length} product(s)` +
+    `${state.demo ? ' in demo data' : ' on the store now'}?` +
+    (mode === 'replace' ? ' Their current attributes will be deleted first. This cannot be undone.' : ''))) return;
+  if (state.demo) {
+    const source = clip.demoAttrs || productAttrsLocal(clip.sourceId);
+    let nextId = state.attributes.reduce((m, r) => Math.max(m, +r.id || 0), 0);
+    let added = 0, removed = 0, skipped = 0;
+    for (const p of list) {
+      const plan = planAttributeCopy(source, productAttrsLocal(p.id), mode);
+      if (mode === 'replace') {
+        removed += productAttrsLocal(p.id).length;
+        state.attributes = state.attributes.filter(a => String(a.products_id) !== String(p.id));
+      }
+      for (const a of plan.add) {
+        state.attributes.push({ ...a, id: ++nextId, products_id: p.id, model: p.model });
+        added++;
+      }
+      skipped += plan.skip.length;
+    }
+    renderAll(); saveCache();
+    return status(`Demo: pasted attributes (${mode}) onto ${list.length} product(s) — ${added} added, ${removed} removed, ${skipped} skipped as duplicates.`);
+  }
+  const r = await api('attributes_copy', { method: 'POST', body: {
+    source_id: clip.sourceId, target_ids: list.map(p => p.id), mode,
+    confirm: 'COPY_ATTRIBUTES' } });
+  // Refresh local attribute rows for the targets from the store.
+  for (const p of list) {
+    try {
+      const attrs = await api('product_attributes', { query: { id: p.id } });
+      state.attributes = state.attributes.filter(a => String(a.products_id) !== String(p.id));
+      for (const a of attrs.items || []) state.attributes.push({ ...a, model: p.model });
+    } catch {}
+  }
+  renderAll(); saveCache();
+  const added = (r.results || []).reduce((s, x) => s + (x.added || 0), 0);
+  const removed = (r.results || []).reduce((s, x) => s + (x.removed || 0), 0);
+  const skipped = (r.results || []).reduce((s, x) => s + (x.skipped || 0), 0);
+  status(`Pasted attributes (${mode}) from ${clip.sourceModel || clip.sourceName} onto ${list.length} product(s) — ` +
+    `${added} added, ${removed} removed, ${skipped} skipped.` +
+    ((r.errors || []).length ? ' Errors: ' + r.errors.join('; ') : ''));
+}
+async function clearAttributesFlow(targets) {
+  const list = (targets || []).filter(Boolean);
+  if (!list.length)
+    return status('Tick product(s), or click one product, then Clear attributes.');
+  const typed = prompt(
+    `Clear ALL attributes from ${list.length} product(s): ` +
+    `${list.map(p => p.model || p.name).slice(0, 6).join(', ')}${list.length > 6 ? '…' : ''}\n` +
+    'This deletes their option/value rows (downloads too) and cannot be undone.\nType CLEAR to confirm:');
+  if (typed !== 'CLEAR') return status('Clear cancelled — you must type CLEAR exactly.');
+  if (state.demo) {
+    const ids = new Set(list.map(p => String(p.id)));
+    const before = state.attributes.length;
+    state.attributes = state.attributes.filter(a => !ids.has(String(a.products_id)));
+    renderAll(); saveCache();
+    return status(`Demo: cleared ${before - state.attributes.length} attribute(s) from ${list.length} product(s).`);
+  }
+  const r = await api('attributes_clear', { method: 'POST', body: {
+    product_ids: list.map(p => p.id), confirm: 'CLEAR_ATTRIBUTES' } });
+  const ids = new Set(list.map(p => String(p.id)));
+  state.attributes = state.attributes.filter(a => !ids.has(String(a.products_id)));
+  renderAll(); saveCache();
+  status(`Cleared ${r.removed} attribute(s) from ${list.length} product(s).` +
+    ((r.errors || []).length ? ' Errors: ' + r.errors.join('; ') : ''));
+}
+const bulkTargetsOrSelected = () => {
+  const sel = selectedProducts().filter(Boolean);
+  return sel.length ? sel : [selectedProduct()].filter(Boolean);
+};
 
 // ---------- render everything ----------
 function renderAll() {
@@ -1011,13 +1268,24 @@ function startOrderAlerts() {
 }
 
 // ---------- pull / demo / push products ----------
-async function pullPaged(action, label) {
+async function pullPaged(action, label, onFirstPage) {
   const items = []; let offset = 0, total = Infinity;
+  const seen = new Set();
   while (offset < total) {
     const page = await api(action, { query: { limit: 1000, offset } });
-    total = page.total; items.push(...page.items); offset += page.items.length;
-    status(`Pulling ${label}… ${items.length.toLocaleString()} of ${Number(total).toLocaleString()}`);
-    if (!page.items.length) break;
+    if (onFirstPage && offset === 0) onFirstPage(page);
+    total = page.total != null ? page.total : Infinity;
+    let fresh = 0;
+    for (const it of page.items || []) {
+      const key = it && it.id != null ? String(it.id) : null;
+      if (key !== null && seen.has(key)) continue; // old plugin ignoring offset
+      if (key !== null) seen.add(key);
+      items.push(it); fresh++;
+    }
+    offset += (page.items || []).length;
+    status(`Pulling ${label}… ${items.length.toLocaleString()}${isFinite(total) ? ` of ${Number(total).toLocaleString()}` : ''}`);
+    if (!page.items || !page.items.length || !fresh) break;
+    if (page.total == null && page.items.length < 1000) break;
   }
   return items;
 }
@@ -1026,6 +1294,7 @@ async function pullAll() {
   status('Connecting…');
   const ping = await api('ping');
   state.storeName = ping.store || '';
+  state.security = ping.security || null;
   if (ping.plugins) state.pluginSummary = ping.plugins;
   if (ping.features) state.pluginFeatures = ping.features;
   status(`Connected to ${ping.store}. Detecting installed plugins…`);
@@ -1054,10 +1323,11 @@ async function pullAll() {
   await grab('specials', async () => { state.specials = (await api('specials')).items; });
   await grab('featured', async () => { state.featured = (await api('featured')).items; });
   await grab('orders', async () => {
-    const r = await api('orders', { query: { limit: 1000 } });
-    state.orders = r.items; if (r.statuses) state.orderStatuses = normalizeOrderStatuses(r.statuses);
+    state.orders = await pullPaged('orders', 'orders', page => {
+      if (page.statuses) state.orderStatuses = normalizeOrderStatuses(page.statuses);
+    });
   });
-  await grab('customers', async () => { state.customers = (await api('customers', { query: { limit: 1000 } })).items; });
+  await grab('customers', async () => { state.customers = await pullPaged('customers', 'customers'); });
   await grab('configuration', async () => {
     const r = await api('configuration');
     state.configuration = r.items; if (r.groups) state.configGroups = r.groups;
@@ -1100,7 +1370,8 @@ async function pullAll() {
     `${state.orders.length} orders, ${state.configuration.length} settings. ` +
     (pluginsOk ? `Detected ${ps.total} plugins (${ps.zenx} zenX, ${ps.third_party} third-party).` : '') +
     booksNote + ' Saved for offline work.' +
-    (skipped.length ? ` ⚠ Pull failed for: ${skipped.join('; ')}.` : ''));
+    (skipped.length ? ` ⚠ Pull failed for: ${skipped.join('; ')}.` : '')
+    + (tokenExpiryWarning(state.security) ? ' ' + tokenExpiryWarning(state.security) : ''));
 }
 function loadDemo() {
   const d = ZenxDemo.demoData();
@@ -1148,21 +1419,35 @@ async function importProducts() {
   if (!f) return;
   let matched = 0, changed = 0;
   const cap = capFor('importRows');
+  const unresolvedCats = new Set();
   for (const r of f.rows.slice(0, cap)) {
     const p = state.products.find(x => (r.id && String(x.id) === String(r.id)) || (r.model && x.model === r.model));
     if (!p) continue;
     matched++;
     let dirty = false;
-    for (const k of ['model','name','categories','image'])
+    for (const k of ['model','name','image'])
       if (r[k] !== undefined && r[k] !== '' && String(p[k] ?? '') !== String(r[k])) { p[k] = r[k]; dirty = true; }
-    for (const k of ['price','weight'])
-      if (r[k] !== undefined && r[k] !== '' && +p[k] !== +r[k]) { p[k] = +r[k]; dirty = true; }
-    for (const k of ['quantity','status','free_shipping','call_for_price'])
+    if (r.categories !== undefined && String(r.categories).trim() !== '') {
+      // IDs, names or "Parent > Child" paths, separated by | or ;
+      const resolved = resolveCategoryImport(r.categories, state.categories);
+      resolved.unresolved.forEach(c => unresolvedCats.add(c));
+      const joined = resolved.ids.join('|');
+      if (joined && String(p.categories ?? '') !== joined) { p.categories = joined; dirty = true; }
+    }
+    for (const k of ['price','weight','quantity']) {
+      if (r[k] === undefined || r[k] === '') continue;
+      const v = parseImportNumber(r[k]);
+      if (!isNaN(v) && +p[k] !== v) { p[k] = v; dirty = true; }
+    }
+    for (const k of ['status','free_shipping','call_for_price'])
       if (r[k] !== undefined && r[k] !== '' && +p[k] !== parseInt(r[k], 10)) { p[k] = parseInt(r[k], 10); dirty = true; }
     if (dirty) { changed++; state.changed.set(String(p.id), p); }
   }
   renderProducts(); saveCache();
-  status(`Import ${f.name}: ${f.rows.length} rows${f.rows.length > cap ? ` (free edition applies the first ${cap} — Pro imports everything)` : ''}, ${matched} matched, ${changed} changed locally. Review highlighted rows, then Push products.`);
+  status(`Import ${f.name}: ${f.rows.length} rows${f.rows.length > cap ? ` (free edition applies the first ${cap} — Pro imports everything)` : ''}, ${matched} matched, ${changed} changed locally. Review highlighted rows, then Push products.`
+    + (unresolvedCats.size
+      ? ` ⚠ Category name(s) not found and NOT applied: ${[...unresolvedCats].slice(0, 8).join(', ')}${unresolvedCats.size > 8 ? '…' : ''} — check the spelling against the category tree.`
+      : ''));
 }
 
 // ---------- v3: licensing, view switching, category tree ----------
@@ -1580,7 +1865,8 @@ function wireTree() {
 
 // ---------- product inspector + auto-resize upload ----------
 let lastResizeOpts = { enabled: prefs().resizeEnabled, maxWidth: prefs().resizeMaxW,
-  maxHeight: prefs().resizeMaxH, quality: prefs().resizeQuality, format: prefs().resizeFormat };
+  maxHeight: prefs().resizeMaxH, quality: prefs().resizeQuality, format: prefs().resizeFormat,
+  convertWebpToJpg: prefs().convertWebpToJpg === true };
 function resizeControlsHtml(prefix) {
   const o = lastResizeOpts, free = !unlocked();
   const dis = free ? 'disabled' : '';
@@ -1599,14 +1885,19 @@ function resizeControlsHtml(prefix) {
   </div>`;
 }
 function readResizeOpts(prefix) {
-  if (!unlocked()) return { enabled: false, maxWidth: 1200, maxHeight: 1200, quality: 85, format: 'keep' };
+  // The WebP setting lives in Preferences, not in these resize
+  // controls — read it fresh so every upload path (main, additional,
+  // Media, diagnostics replace, demo) follows the saved choice.
+  const convertWebpToJpg = prefs().convertWebpToJpg === true;
+  if (!unlocked()) return { enabled: false, maxWidth: 1200, maxHeight: 1200, quality: 85, format: 'keep', convertWebpToJpg };
   const g = id => document.getElementById(prefix + id);
   const opts = {
     enabled: !!(g('ResizeOn') && g('ResizeOn').checked),
     maxWidth: Math.max(50, parseInt(g('ResizeW') && g('ResizeW').value, 10) || 1200),
     maxHeight: Math.max(50, parseInt(g('ResizeH') && g('ResizeH').value, 10) || 1200),
     quality: Math.min(100, Math.max(10, parseInt(g('ResizeQ') && g('ResizeQ').value, 10) || 85)),
-    format: (g('ResizeFmt') && g('ResizeFmt').value) || 'keep'
+    format: (g('ResizeFmt') && g('ResizeFmt').value) || 'keep',
+    convertWebpToJpg
   };
   lastResizeOpts = opts;
   return opts;
@@ -1639,7 +1930,7 @@ async function processImage(f, opts) {
   const ctx = canvas.getContext('2d');
   if (plan.flattenWhite) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, plan.width, plan.height); }
   ctx.drawImage(img, 0, 0, plan.width, plan.height);
-  const outUrl = canvas.toDataURL(plan.mime, opts.quality / 100);
+  const outUrl = canvas.toDataURL(plan.mime, (plan.quality || opts.quality) / 100);
   const contentBase64 = outUrl.split(',')[1] || '';
   return { filename: plan.filename, contentBase64, dataUrl: outUrl, before,
     after: { w: plan.width, h: plan.height, kb: kbOfBase64(contentBase64) }, plan };
@@ -1653,12 +1944,16 @@ function imageSizeNote(proc) {
 }
 async function uploadImageToProduct(row, prefix) {
   const f = await window.zenx.openImage();
-  if (!f) return;
+  if (!f) return null;
   const opts = readResizeOpts(prefix);
   const proc = await processImage(f, opts);
   const gifNote = ZenxHelpers.formatFromFilename(f.name) === 'gif' && opts.format !== 'keep'
     ? ' GIF converted: first frame only, animation dropped.' : '';
-  const product = state.products.find(x => String(x.id) === String(row.id)) || row;
+  const webpNote = proc.plan && proc.plan.convertedFromWebp
+    ? ' WebP converted to JPG.'
+    : proc.plan && proc.plan.convertedFromAvif ? ' AVIF converted to JPG.' : '';
+  const pulledProduct = state.products.find(x => String(x.id) === String(row.id)) || null;
+  const product = pulledProduct || row;
   const mediaRow = state.media.find(x => String(x.id) === String(row.id));
   if (state.demo) {
     product.image = proc.filename; product._preview = proc.dataUrl;
@@ -1667,12 +1962,21 @@ async function uploadImageToProduct(row, prefix) {
     markChanged(product);
     if (grids.media) renderGrid(grids.media);
     renderProducts(); renderInspector();
-    return status(`Demo: ${proc.filename} attached to ${product.model || product.name} locally — ${imageSizeNote(proc)}.${gifNote} Connect a store to upload for real.`);
+    status(`Demo: ${proc.filename} attached to ${product.model || product.name} locally — ${imageSizeNote(proc)}.${gifNote}${webpNote} Connect a store to upload for real.`);
+    return { path: proc.filename, filename: proc.filename,
+      convertedFromWebp: !!(proc.plan && proc.plan.convertedFromWebp), convertedFromAvif: !!(proc.plan && proc.plan.convertedFromAvif), demo: true };
   }
   status(`Uploading ${proc.filename} (${imageSizeNote(proc)})…`);
-  const body = { filename: proc.filename, content_base64: proc.contentBase64, product_id: row.id };
+  const body = { filename: proc.filename, content_base64: proc.contentBase64, product_id: row.id,
+    image_type: 'products', convert_webp_to_jpg: opts.convertWebpToJpg === true, convert_avif_to_jpg: opts.convertWebpToJpg === true };
+  // Per-type store cap applies server-side too (smallest wins);
+  // auto-resize OFF here means this picture is uncapped. A WebP pick
+  // already converted to JPG here must not be turned back into WebP
+  // by a saved 'webp' output format server-side.
   if (opts.enabled) body.resize = { max_width: opts.maxWidth, max_height: opts.maxHeight,
-    quality: opts.quality, format: opts.format };
+    quality: opts.quality,
+    format: proc.plan && (proc.plan.convertedFromWebp || proc.plan.convertedFromAvif) ? 'jpeg' : opts.format };
+  else body.server_resize = 'off';
   const r = await api('upload_media', { method: 'POST', body });
   recordFtpQueue({ file: proc.filename, target: 'images/' + (r.path || proc.filename), status: 'uploaded' });
   product.image = r.path || proc.filename; product._preview = proc.dataUrl;
@@ -1683,10 +1987,25 @@ async function uploadImageToProduct(row, prefix) {
     for (const t of allFields.tables) for (const f of t.fields)
       if (f.column === 'products_image') { f.value = product.image; allFields.edits.delete(t.table + '.' + f.column); }
   if (grids.media) renderGrid(grids.media);
+  // v3.3.2: mark the pulled product changed so Push products highlights
+  // after a picture replace (Image diagnostics / Media / inspector).
+  // The picture itself is already uploaded and products_image already
+  // saved by upload_media; Push re-sends the same row incl. the new
+  // image path, which is harmless and matches the edit-then-Push flow
+  // everywhere else. A product that was never pulled has no full row
+  // to push, so it is not marked (its picture is still live).
+  if (pulledProduct) markChanged(product);
   renderProducts(); renderInspector(); saveCache();
   const serverNote = r.resize_note ? ` Server: ${r.resize_note}`
     : r.resized ? ` Server resized to ${r.width}×${r.height}.` : '';
-  status(`Uploaded ${proc.filename} → images/${product.image} for ${product.model || product.name} — ${imageSizeNote(proc)}.${gifNote}${serverNote}`);
+  status(`Uploaded ${proc.filename} → images/${product.image} for ${product.model || product.name} — ${imageSizeNote(proc)}.${gifNote}${webpNote}${serverNote}` +
+    (pulledProduct ? ' Push products is highlighted — press it to save the product row.'
+      : ' Picture is live on the store (product not pulled, so nothing to Push).'));
+  return { path: product.image, filename: proc.filename,
+    convertedFromWebp: !!(proc.plan && proc.plan.convertedFromWebp) ||
+      !!r.converted_from_webp,
+    convertedFromAvif: !!(proc.plan && proc.plan.convertedFromAvif) ||
+      !!r.converted_from_avif, markedChanged: !!pulledProduct };
 }
 
 
@@ -1760,15 +2079,24 @@ async function uploadAdditionalImages(p) {
   if (!files || !files.length) return;
   const opts = readResizeOpts('insp');
   const mainExt = (String(p.image || '').match(/\.([^.]+)$/) || [])[1]?.toLowerCase() || 'jpg';
-  let done = 0;
+  let done = 0, convertedWebp = 0, convertedAvif = 0;
   for (const f of files) {
     // Additional images must match the main picture's type to be picked up
-    // by filename-matching — convert when needed.
+    // by filename-matching — convert when needed. That matching wins
+    // over the WebP setting: a .webp main picture keeps .webp gallery
+    // images even when convert-to-JPG is on, and a .jpg main picture
+    // takes a WebP pick as JPG even when it is off.
     const srcExt = (f.name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase() || '';
     const norm = e => e === 'jpeg' ? 'jpg' : e;
-    const o = norm(srcExt) !== norm(mainExt)
+    let o = norm(srcExt) !== norm(mainExt)
       ? { ...opts, format: mainExt === 'jpg' ? 'jpeg' : mainExt } : opts;
+    if ((norm(srcExt) === 'webp' && norm(mainExt) === 'webp'
+        || norm(srcExt) === 'avif' && norm(mainExt) === 'avif')
+        && o.convertWebpToJpg)
+      o = { ...o, format: norm(mainExt), convertWebpToJpg: false };
     const proc = await processImage(f, o);
+    if (proc.plan && proc.plan.convertedFromWebp) convertedWebp++;
+    if (proc.plan && proc.plan.convertedFromAvif) convertedAvif++;
     if (state.demo) {
       const items = demoAdditionalImages(p);
       const base = String(p.image).replace(/\.[^.]+$/, '');
@@ -1781,16 +2109,34 @@ async function uploadAdditionalImages(p) {
       continue;
     }
     status(`Uploading additional image ${done + 1} of ${files.length}: ${f.name}…`);
-    const r = await api('additional_image_upload', { method: 'POST',
-      body: { id: p.id, filename: proc.filename, content_base64: proc.contentBase64 } });
+    const addBody = { id: p.id, filename: proc.filename,
+      content_base64: proc.contentBase64, image_type: 'products',
+      // A kept .webp must stay .webp server-side; anything already
+      // converted here carries the saved setting through.
+      convert_webp_to_jpg: /\.(webp|avif)$/i.test(proc.filename)
+        ? false : o.convertWebpToJpg === true,
+      convert_avif_to_jpg: /\.(webp|avif)$/i.test(proc.filename)
+        ? false : o.convertWebpToJpg === true };
+    // Same products cap as the main picture; format stays 'keep' —
+    // the client already matched the main picture's type.
+    if (opts.enabled) addBody.resize = { max_width: opts.maxWidth,
+      max_height: opts.maxHeight, quality: opts.quality, format: 'keep' };
+    else addBody.server_resize = 'off';
+    const r = await api('additional_image_upload', { method: 'POST', body: addBody });
     addImgs.items = r.items || addImgs.items;
+    if (r.converted_from_webp && !(proc.plan && proc.plan.convertedFromWebp)) convertedWebp++;
+    if (r.converted_from_avif && !(proc.plan && proc.plan.convertedFromAvif)) convertedAvif++;
     done++;
   }
   if (state.demo) addImgs.items = demoAdditionalImages(p);
   renderInspector();
+  const webpNote = (convertedWebp
+    ? ` ${convertedWebp} WebP image(s) converted to JPG.` : '')
+    + (convertedAvif
+    ? ` ${convertedAvif} AVIF image(s) converted to JPG.` : '');
   status(state.demo
-    ? `Demo: ${done} additional image(s) attached locally to ${p.model || p.name}. Connect a store to upload for real.`
-    : `${done} additional image(s) uploaded for ${p.model || p.name} — live in the store gallery.`);
+    ? `Demo: ${done} additional image(s) attached locally to ${p.model || p.name}.${webpNote} Connect a store to upload for real.`
+    : `${done} additional image(s) uploaded for ${p.model || p.name} — live in the store gallery.${webpNote}`);
 }
 
 async function deleteAdditionalImage(p, filename) {
@@ -1839,12 +2185,12 @@ function renderInspector() {
     <div class="insp-field">Manufacturer <span>${esc(p.manufacturer || '—')}</span></div>
     <div class="insp-row">
       <label class="insp-field">Price $ <input data-insp="price" type="number" step="0.01" min="0" value="${(+p.price).toFixed(2)}"></label>
-      <label class="insp-field">Qty <input data-insp="quantity" type="number" step="1" value="${esc(p.quantity)}"></label>
+      <label class="insp-field">Qty <input data-insp="quantity" type="number" step="any" value="${esc(p.quantity)}"></label>
       <label class="insp-field">Weight <input data-insp="weight" type="number" step="0.01" min="0" value="${esc(p.weight)}"></label>
     </div>
     <div class="insp-checks">
       <label><input type="checkbox" data-insp="status" ${+p.status ? 'checked' : ''}> Active</label>
-      <label><input type="checkbox" data-insp="free_shipping" ${+p.free_shipping ? 'checked' : ''}> Free ship</label>
+      <label>Shipping <select data-insp="free_shipping" title="Normal / Always free / Special / Never free">${[0,1,2,3].map(v => `<option value="${v}" ${+p.free_shipping === v ? 'selected' : ''}>${['Normal','Always free','Special','Never free'][v]}</option>`).join('')}</select></label>
       <label><input type="checkbox" data-insp="call_for_price" ${+p.call_for_price ? 'checked' : ''}> Call for price</label>
     </div>
     <div class="insp-field">Categories
@@ -1860,6 +2206,14 @@ function renderInspector() {
       </span>
     </div>
     <div class="insp-field">Image path <span class="muted">${esc(p.image || '—')}</span></div>
+    <div class="insp-tools">
+      <button id="inspClone" class="primary">⧉ Clone product…</button>
+      <div class="insp-attr-count">${productAttrsLocal(p.id).length} attribute(s) in pulled data${
+        attrClipboard() ? ` · clipboard: ${esc(attrClipboard().sourceModel || attrClipboard().sourceName)}` : ''}</div>
+      <button id="inspAttrCopy">Copy attributes</button>
+      <button id="inspAttrPaste">Paste attributes here</button>
+      <button id="inspAttrClear" class="danger">Clear all attributes…</button>
+    </div>
     <button id="inspUpload" class="primary" style="width:100%">⬆ Upload picture…</button>
     ${resizeControlsHtml('insp')}
     ${additionalImagesHtml(p)}
@@ -1867,14 +2221,18 @@ function renderInspector() {
     ${allFieldsHtml(p)}`;
   body.querySelectorAll('[data-insp]').forEach(inp => inp.addEventListener('change', () => {
     const f = inp.dataset.insp;
-    p[f] = ['status','free_shipping','call_for_price'].includes(f) ? (inp.checked ? 1 : 0)
-      : ['price','weight'].includes(f) ? +inp.value
-      : f === 'quantity' ? parseInt(inp.value || 0, 10) : inp.value;
+    p[f] = f === 'free_shipping' ? +inp.value : ['status','call_for_price'].includes(f) ? (inp.checked ? 1 : 0)
+      : ['price','weight','quantity'].includes(f) ? +inp.value || 0 : inp.value;
     markChanged(p);
     renderProducts();
   }));
   body.querySelectorAll('[data-unassign]').forEach(b => b.onclick = () => {
-    p.categories = catIds.filter(id => id !== b.dataset.unassign).join('|');
+    const remaining = catIds.filter(id => id !== b.dataset.unassign);
+    if (!remaining.length && !confirm(
+      `Remove ${p.model || p.name} from its LAST category (“${catName(b.dataset.unassign)}”)?\n`
+      + 'It will belong to no category and shoppers will not find it by browsing. '
+      + 'Push products saves the removal.')) return;
+    p.categories = remaining.join('|');
     markChanged(p);
     renderProducts(); renderTree(); renderInspector();
     status(`${p.model || p.name} removed from “${catName(b.dataset.unassign)}” locally. Push products to save.`);
@@ -1883,6 +2241,12 @@ function renderInspector() {
   if (addBtn) addBtn.onclick = () => assignProductToCategory(p.id, $('#inspCatAdd').value);
   $('#inspUpload').onclick = () =>
     uploadImageToProduct(p, 'insp').catch(e => status('Upload failed: ' + e.message));
+  const inspWire = (id, fn) => { const b = $(id); if (b) b.onclick = () =>
+    Promise.resolve(fn()).catch(e => status('Failed: ' + e.message)); };
+  inspWire('#inspClone', () => cloneProductFlow(p));
+  inspWire('#inspAttrCopy', () => copyAttributesFlow(p));
+  inspWire('#inspAttrPaste', () => pasteAttributesFlow([p]));
+  inspWire('#inspAttrClear', () => clearAttributesFlow([p]));
   wireAdditionalImages(p);
   wireAllFields(p);
 }
@@ -2526,7 +2890,9 @@ function renderBooksMapping(b) {
 // ---------- Zen Books-connected: Melio Payouts + Check Composer ----------
 // Screens for the two standalone plugins that surface inside Zen Books.
 // Data comes from the Store Manager plugin API (v3.4.14+ actions melio /
-// check_composer). Melio drafts/approve/cancel are LOCAL records only —
+// check_composer). Approve is step-up gated: the 6-digit authenticator
+// code is verified server-side in melio_status, no skip, and refused
+// until enrolled in admin. Melio drafts/approve/cancel are LOCAL records only —
 // nothing is sent to Melio from here, and the API key never leaves the
 // store. Check Composer routing/account numbers are typed at print
 // time, sent once to render the PDF, cleared from the form immediately,
@@ -2572,6 +2938,7 @@ function renderMelio() {
     `<div class="notice"><strong>Melio Payouts ${esc(m.version || '')}</strong> — pay Zen Books bills by ACH through Melio.
       Drafts here are <strong>local records only: nothing is sent</strong> until Melio API access is connected in
       Zen Cart admin (Tools → zenX Melio Payouts → Settings). The API key is entered there only and never shows here.</div>
+     <div class="${state.security && state.security.stepup_enrolled ? 'notice' : 'warn'}">${esc(melioStepUpNotice(state.security))}</div>
      <div class="cards">
        <div class="card"><div class="v">${s.enabled === '1' ? 'On' : 'Off'}</div><div class="k">Melio enabled</div>
          <div class="sub">${esc(s.environment || 'sandbox')} · rail ${esc(s.default_rail || 'ach')}</div></div>
@@ -2581,7 +2948,7 @@ function renderMelio() {
        <div class="card"><div class="v">${esc(c.draft || 0)} / ${esc(c.approved || 0)}</div><div class="k">Drafts / approved</div>
          <div class="sub">${esc(c.paid || 0)} paid · ${esc(c.failed || 0)} failed</div></div>
      </div>
-     <h2 class="section">Open bills → Melio draft</h2>` +
+     <h2 class="section">Open bills → save draft &amp; pause</h2>` +
     booksTable(['Vendor','Invoice #','Due','Balance','Rail',''],
       (m.open_bills || []).map(b => `<tr><td><strong>${esc(b.vendor_name)}</strong></td>
         <td>${esc(b.invoice_number)}</td><td>${esc(b.due_date || '')}</td>
@@ -2592,9 +2959,9 @@ function renderMelio() {
           </select></td>
         <td>${draftedBills.has(String(b.bill_id))
           ? '<span class="muted">draft exists</span>'
-          : `<button data-melio-draft="${esc(b.bill_id)}">Create draft</button>`}</td></tr>`).join(''),
+          : `<button data-melio-draft="${esc(b.bill_id)}">Save draft &amp; pause</button>`}</td></tr>`).join(''),
       'No open bills in Zen Books.') +
-    `<h2 class="section">Melio payments</h2>` +
+    `<h2 class="section">Melio payments — paused drafts, resume here (Approve / Cancel)</h2>` +
     booksTable(['#','Vendor','Invoice #','Amount','Rail','Status','Created by',''],
       (m.payments || []).map(p => `<tr><td>${esc(p.payment_id)}</td>
         <td><strong>${esc(p.vendor_name)}</strong></td><td>${esc(p.invoice_number)}</td>
@@ -2602,13 +2969,13 @@ function renderMelio() {
         <td>${esc(String(p.rail || '').replace('_',' ').toUpperCase())}</td>
         <td>${pillFor(p.status)}</td><td>${esc(p.created_by || '')}</td>
         <td>${p.status === 'draft'
-            ? `<button data-melio-approve="${esc(p.payment_id)}">Approve</button>
+            ? `<button data-melio-approve="${esc(p.payment_id)}">Approve (step-up code)</button>
                <button data-melio-cancel="${esc(p.payment_id)}">Cancel</button>`
             : p.status === 'approved'
             ? `<button data-melio-cancel="${esc(p.payment_id)}">Cancel</button>
                <span class="muted">approved — send stays in admin until Melio is connected</span>`
             : ''}</td></tr>`).join(''),
-      'No Melio drafts yet — create one from an open bill above.') +
+      'No paused Melio drafts — save one from an open bill above; it waits here until you Approve or Cancel. No bank numbers are stored.') +
     ((m.audit || []).length
       ? `<h2 class="section">Recent activity</h2>` + booksTable(['When','Who','Action','Detail'],
           m.audit.slice(0, 15).map(a => `<tr><td>${esc(a.created_at)}</td><td>${esc(a.admin_name)}</td>
@@ -2642,13 +3009,30 @@ async function melioDraft(billId) {
   await refreshConnected();
 }
 async function melioStatus(paymentId, newStatus) {
+  // Step-up gate: approving always requires the 6-digit authenticator
+  // code. This prompt is the UX half only — the store verifies the
+  // code server-side (melio_status) and refuses without it, so a
+  // modified client cannot skip it. Cancelling needs no code.
+  let stepupCode = '';
+  if (newStatus === 'approved') {
+    const entered = prompt('Approve Melio payment #' + paymentId
+      + ' — enter the 6-digit authenticator (step-up) code. There is no skip;'
+      + ' one code approves one payment:');
+    if (entered === null) return status('Approve cancelled — no code entered, nothing approved.');
+    stepupCode = normalizeStepUpCode(entered);
+    if (!isStepUpCode(stepupCode)) {
+      return status('Approve refused: enter the current 6-digit authenticator code. Nothing was approved.');
+    }
+  }
   if (state.demo) {
     const p = (state.melio.payments || []).find(x => String(x.payment_id) === String(paymentId));
     if (p) p.status = newStatus;
     saveCache(); renderMelio();
-    return status('Demo: Melio draft #' + paymentId + ' → ' + newStatus + ' (local only).');
+    return status('Demo: Melio draft #' + paymentId + ' → ' + newStatus
+      + (newStatus === 'approved' ? ' (demo step-up code accepted locally; a real store verifies it server-side)' : ' (local only)') + '.');
   }
-  await api('melio_status', { method: 'POST', body: { payment_id: +paymentId, status: newStatus } });
+  await api('melio_status', { method: 'POST',
+    body: { payment_id: +paymentId, status: newStatus, stepup_code: stepupCode } });
   status('Melio draft #' + paymentId + ' → ' + newStatus + ' (local only, nothing sent). Refreshing…');
   await refreshConnected();
 }
@@ -2679,20 +3063,51 @@ function renderCheckComposer() {
         <td>${o.draft_number ? '#' + esc(o.draft_number) + ' ' + pillFor(o.draft_status) : '<span class="muted">none yet</span>'}</td>
         <td><button data-cc-print-for="${esc(o.orders_id)}">Print draft…</button></td></tr>`).join(''),
       'No orders are awaiting check payment.') +
+    ((cc.paused || []).length
+      ? `<h2 class="section">Paused drafts — resume when ready</h2>
+         <p class="hint">Saved during an interruption. Bank numbers were <strong>not</strong> saved — on resume retype check number/routing/account/fraction from the voided check and re-tick the confirmations.</p>` +
+        booksTable(['Customer','Order','Payee','Amount','Saved',''],
+          cc.paused.map(sv => `<tr><td><strong>${esc(sv.customer_name)}</strong></td>
+            <td>${+sv.orders_id ? '#' + esc(sv.orders_id) : '—'}</td><td>${esc(sv.payee_name)}</td>
+            <td class="num"><strong>${money(sv.amount)}</strong></td>
+            <td>${esc(String(sv.last_modified || sv.date_added || '').slice(0, 16))}<div class="muted">${esc(sv.saved_by || '')}</div></td>
+            <td><button data-cc-resume="${esc(sv.saved_id)}">Resume</button>
+                <button data-cc-delpaused="${esc(sv.saved_id)}">Delete</button></td></tr>`).join(''), '')
+      : '') +
     `<h2 class="section" id="ccPrintHead">Print draft</h2>
+     <h3 class="section">Client / Payor</h3>
      <div class="addform">
        <label>Order # <input id="ccOrderId" type="number" min="0" placeholder="0 = manual"></label>
-       <label>Customer (account holder) <input id="ccCustomer" list="ccClients" placeholder="Name on the voided check"></label>
+       <label>Name <input id="ccCustomer" list="ccClients" placeholder="Name on the voided check"></label>
        <datalist id="ccClients">${(cc.clients || []).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
-       <label>Customer address <input id="ccAddress" placeholder="Street, City ST ZIP"></label>
+       <label>Address <input id="ccAddress" placeholder="Street address"></label>
+       <label>City <input id="ccCity"></label>
+       <label>State <input id="ccState"></label>
+       <label>ZIP <input id="ccZip"></label>
+       <label>Phone <input id="ccPhone"></label>
+     </div>
+     <h3 class="section">Bank</h3>
+     <div class="addform">
+       <label>Bank name <input id="ccBank" list="ccBanks" placeholder="Bank name"></label>
+       <datalist id="ccBanks">${(cc.banks || []).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+       <label>Address <input id="ccBankAddress"></label>
+       <label>City <input id="ccBankCity"></label>
+       <label>State <input id="ccBankState"></label>
+       <label>ZIP <input id="ccBankZip"></label>
+       <label>Phone <input id="ccBankPhone"></label>
+       <label>Fraction number <input id="ccFraction" autocomplete="off" spellcheck="false" placeholder="e.g. 63-1234/5678 — top right of voided check, never saved"></label>
+     </div>
+     <h3 class="section">Check</h3>
+     <div class="addform">
        <label>Payee <input id="ccPayee" value="${esc(s.payee_name || '')}" placeholder="Payable to"></label>
+       <label>Check # <input id="ccCheckNumber" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Top right of voided check — prints top right + MICR serial, never saved"></label>
+       <label>Date <input id="ccDate" type="date" value="${today}"></label>
        <label>Amount $ <input id="ccAmount" type="number" step="0.01" min="0" placeholder="0.00"></label>
        <label>Memo <input id="ccMemo" placeholder="Order #…"></label>
-       <label>Bank name <input id="ccBank" list="ccBanks" placeholder="Bank name only"></label>
-       <datalist id="ccBanks">${(cc.banks || []).map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
-       <label>Date <input id="ccDate" type="date" value="${today}"></label>
        <label>Routing number <input id="ccRouting" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="9 digits — never saved"></label>
        <label>Account number <input id="ccAccount" type="password" inputmode="numeric" autocomplete="new-password" spellcheck="false" placeholder="Masked — never saved"></label>
+       <label>Signature line (not required) <input id="ccSignature" value="${esc(s.signature_text || 'Authorized by account holder - no signature required')}"></label>
+       <label>Indemnification <input id="ccIndemnification" value="${esc(s.indemnification_text || '')}"></label>
        <label><input type="checkbox" id="ccConfirmAuth"> Signed authorization received</label>
        <label><input type="checkbox" id="ccConfirmVoided"> Voided check / name match checked</label>
        <label><input type="checkbox" id="ccConfirmAmount"> Amount matches authorization</label>
@@ -2700,11 +3115,12 @@ function renderCheckComposer() {
        <label><input type="checkbox" id="ccReprint"> Reprint (first draft destroyed)</label>
        <label>Reprint reason <input id="ccReprintReason" placeholder="e.g. printer jam"></label>
        <label><input type="checkbox" id="ccConfirmDestroyed"> First draft destroyed/voided</label>
+       <button id="ccSavePaused">Save draft &amp; pause</button>
        <button id="ccPreview">Preview (sample numbers)</button>
        <button id="ccCalibration">Calibration sheet</button>
        <button id="ccPrint" class="primary">Print draft PDF</button>
      </div>
-     <p class="hint">Print on blank check stock at 100% / Actual size. Run the calibration sheet first on a new printer.
+     <p class="hint">Interrupted by a customer? <strong>Save draft &amp; pause</strong> keeps this form on the store (never bank numbers) — resume it here or in Zen Cart admin. Print on blank check stock at 100% / Actual size. Run the calibration sheet first on a new printer.
        Preview uses sample bank numbers only. Bank fields clear as soon as you print.</p>
      <h2 class="section">Tracking</h2>` +
     booksTable(['Draft','Order','Customer','Payee','Amount','Status','Printed',''],
@@ -2739,8 +3155,46 @@ function renderCheckComposer() {
     pane.querySelector('#ccMemo').value = 'Order #' + o.orders_id;
     if (o.draft_number) pane.querySelector('#ccReprint').checked = true;
     pane.querySelector('#ccPrintHead').scrollIntoView({ behavior: 'smooth' });
-    status('Print form filled for order #' + o.orders_id + ' — type routing/account from the voided check, tick confirmations, Print draft PDF.');
+    status('Print form filled for order #' + o.orders_id + ' — type check number/routing/account/fraction from the voided check, tick confirmations, Print draft PDF.');
   });
+  pane.querySelectorAll('[data-cc-resume]').forEach(btn => btn.onclick = () => {
+    const sv = (cc.paused || []).find(x => String(x.saved_id) === btn.dataset.ccResume);
+    if (!sv) return;
+    pane.dataset.ccSavedId = sv.saved_id;
+    pane.querySelector('#ccOrderId').value = sv.orders_id || 0;
+    pane.querySelector('#ccCustomer').value = sv.customer_name || '';
+    pane.querySelector('#ccAddress').value = String(sv.customer_address || '').replace(/\n/g, ', ');
+    pane.querySelector('#ccCity').value = sv.customer_city || '';
+    pane.querySelector('#ccState').value = sv.customer_state || '';
+    pane.querySelector('#ccZip').value = sv.customer_postcode || '';
+    pane.querySelector('#ccPhone').value = sv.customer_phone || '';
+    pane.querySelector('#ccPayee').value = sv.payee_name || '';
+    pane.querySelector('#ccAmount').value = Number(sv.amount || 0).toFixed(2);
+    pane.querySelector('#ccMemo').value = sv.memo || '';
+    pane.querySelector('#ccBank').value = sv.bank_name || '';
+    pane.querySelector('#ccBankAddress').value = sv.bank_address || '';
+    pane.querySelector('#ccBankCity').value = sv.bank_city || '';
+    pane.querySelector('#ccBankState').value = sv.bank_state || '';
+    pane.querySelector('#ccBankZip').value = sv.bank_postcode || '';
+    pane.querySelector('#ccBankPhone').value = sv.bank_phone || '';
+    if (sv.signature_text) pane.querySelector('#ccSignature').value = sv.signature_text;
+    if (sv.indemnification_text) pane.querySelector('#ccIndemnification').value = sv.indemnification_text;
+    if (sv.draft_date) pane.querySelector('#ccDate').value = sv.draft_date;
+    pane.querySelector('#ccCheckNumber').value = '';
+    pane.querySelector('#ccFraction').value = '';
+    pane.querySelector('#ccRouting').value = '';
+    pane.querySelector('#ccAccount').value = '';
+    ['#ccConfirmAuth','#ccConfirmVoided','#ccConfirmAmount'].forEach(id => pane.querySelector(id).checked = false);
+    pane.querySelector('#ccPrintHead').scrollIntoView({ behavior: 'smooth' });
+    status('Resumed paused draft for ' + sv.customer_name + ' — retype check number/routing/account/fraction from the voided check and re-tick confirmations.');
+  });
+  pane.querySelectorAll('[data-cc-delpaused]').forEach(btn => btn.onclick = async () => {
+    if (!confirm('Delete this paused draft?')) return;
+    await api('check_print', { method: 'POST', body: { mode: 'delete_paused', saved_id: +btn.dataset.ccDelpaused } });
+    status('Paused draft deleted.'); await refreshConnected();
+  });
+  pane.querySelector('#ccSavePaused').onclick = () =>
+    checkPrint('save_paused').catch(e => status('Save draft failed: ' + e.message));
   pane.querySelector('#ccPreview').onclick = () =>
     checkPrint('preview').catch(e => status('Preview failed: ' + e.message));
   pane.querySelector('#ccCalibration').onclick = () =>
@@ -2757,11 +3211,17 @@ async function checkPrint(mode) {
   const pane = booksPanes.checks;
   const val = id => pane.querySelector(id).value.trim();
   const tick = id => pane.querySelector(id).checked;
-  const body = { mode,
+  const body = { mode, saved_id: +(pane.dataset.ccSavedId || 0),
     orders_id: +val('#ccOrderId') || 0,
     customer_name: val('#ccCustomer'), customer_address: val('#ccAddress'),
+    customer_city: val('#ccCity'), customer_state: val('#ccState'),
+    customer_postcode: val('#ccZip'), customer_phone: val('#ccPhone'),
     payee_name: val('#ccPayee'), amount: val('#ccAmount'), memo: val('#ccMemo'),
-    bank_name: val('#ccBank'), draft_date: val('#ccDate'),
+    bank_name: val('#ccBank'), bank_address: val('#ccBankAddress'),
+    bank_city: val('#ccBankCity'), bank_state: val('#ccBankState'),
+    bank_postcode: val('#ccBankZip'), bank_phone: val('#ccBankPhone'),
+    customer_check_number: val('#ccCheckNumber'), fraction_number: val('#ccFraction'), draft_date: val('#ccDate'),
+    signature_text: val('#ccSignature'), indemnification_text: val('#ccIndemnification'),
     confirm_authorization: tick('#ccConfirmAuth') ? 1 : 0,
     confirm_voided: tick('#ccConfirmVoided') ? 1 : 0,
     confirm_amount: tick('#ccConfirmAmount') ? 1 : 0,
@@ -2774,6 +3234,8 @@ async function checkPrint(mode) {
     body.account_number = val('#ccAccount');
   }
   // Bank fields clear immediately, whatever happens next.
+  pane.querySelector('#ccCheckNumber').value = '';
+  pane.querySelector('#ccFraction').value = '';
   pane.querySelector('#ccRouting').value = '';
   pane.querySelector('#ccAccount').value = '';
   if (state.demo) {
@@ -2791,6 +3253,13 @@ async function checkPrint(mode) {
     return status('Demo: ' + mode + ' PDF needs a connected store.');
   }
   const r = await api('check_print', { method: 'POST', body });
+  if (mode === 'save_paused') {
+    pane.dataset.ccSavedId = '';
+    status('Paused draft saved for ' + (r.saved ? r.saved.customer_name : body.customer_name)
+      + ' — bank numbers were NOT saved. Resume it from Paused drafts here or in Zen Cart admin.');
+    await refreshConnected();
+    return;
+  }
   const path = await window.zenx.saveFile({ defaultName: r.filename,
     encoding: 'base64', content: r.pdf_base64 });
   status(path
@@ -3016,14 +3485,20 @@ $('#catAddSubBtn').onclick = () =>
 $('#bulkPriceBtn').onclick = () => { const v = +$('#bulkPriceVal').value, m = $('#bulkPriceMode').value;
   if (isNaN(v) || $('#bulkPriceVal').value === '') return status('Enter a price value first.');
   bulk(p => p.price = Math.max(0, Math.round((m === 'pct' ? p.price * (1 + v / 100) : m === 'set' ? v : p.price + v) * 100) / 100), 'Price edit'); };
-$('#bulkQtyBtn').onclick = () => bulk(p => p.quantity = parseInt($('#bulkQty').value || 0, 10), 'Quantity set');
+$('#bulkQtyBtn').onclick = () => bulk(p => p.quantity = +$('#bulkQty').value || 0, 'Quantity set');
 $('#bulkOnBtn').onclick = () => bulk(p => p.status = 1, 'Activate');
 $('#bulkOffBtn').onclick = () => bulk(p => p.status = 0, 'Deactivate');
-$('#bulkFreeBtn').onclick = () => bulk(p => p.free_shipping = p.free_shipping ? 0 : 1, 'Free-shipping toggle');
+$('#bulkFreeBtn').onclick = () => bulk(p => p.free_shipping = +p.free_shipping === 1 ? 0 : +p.free_shipping === 0 ? 1 : +p.free_shipping, 'Free-shipping toggle (Normal/Always only; Special/Never unchanged)');
 $('#bulkCallBtn').onclick = () => bulk(p => p.call_for_price = p.call_for_price ? 0 : 1, 'Call-for-price toggle');
 $('#bulkCatBtn').onclick = () => { const c = $('#bulkCat').value;
   if (!c) return status('No category to assign — pull categories first.');
   bulk(p => { const s = new Set(String(p.categories || '').split('|').filter(Boolean)); s.add(c); p.categories = [...s].join('|'); }, 'Category assign'); };
+{ const wire = (id, fn) => { const b = $(id); if (b) b.onclick = () =>
+    Promise.resolve(fn()).catch(e => status('Failed: ' + e.message)); };
+  wire('#bulkCloneBtn', cloneSelectedFlow);
+  wire('#bulkAttrCopyBtn', () => copyAttributesFlow(selectedProduct() || bulkTargetsOrSelected()[0]));
+  wire('#bulkAttrPasteBtn', () => pasteAttributesFlow(bulkTargetsOrSelected()));
+  wire('#bulkAttrClearBtn', () => clearAttributesFlow(bulkTargetsOrSelected())); }
 const TABS = ALL_TABS;
 $('#helpBtn').onclick = () => switchTab('help');
 { const lb = $('#licenseBtn'); if (lb) lb.onclick = openLicense; }
@@ -3066,6 +3541,7 @@ function initSplitters() {
   initSplitters();
   buildTabs();
   buildViews32();
+  if (window.ZenxCore) ZenxCore.init();
   wireTree();
   const p = await window.zenx.loadProfile();
   if (p.storeUrl) $('#storeUrl').value = p.storeUrl;

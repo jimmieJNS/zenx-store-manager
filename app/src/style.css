@@ -323,3 +323,31 @@ body[data-theme="dark"] #ribbonMenu button:hover{background:#2d3d50}
 .addimg-tile button{position:absolute;top:2px;right:2px;border:none;background:rgba(255,255,255,.9);border-radius:6px;padding:1px 5px;cursor:pointer}
 body[data-theme="dark"] .addimg-tile{background:#1b2534;border-color:#33465e}
 body[data-theme="dark"] .addimgs h4{color:#9fc3e8}
+
+/* ---- gaps build: clone / attributes / visual query builder ---- */
+.bulk-sep{width:1px;align-self:stretch;background:#c9d6e6;margin:0 2px}
+.insp-tools{display:flex;flex-direction:column;gap:6px;margin:10px 0;padding:10px;border:1px solid #d4deea;border-radius:10px;background:#fff}
+.insp-tools button{width:100%}
+.insp-attr-count{font-size:12px;color:#52657c}
+.vqb-h{margin:14px 0 6px;color:#17365d;font-size:14px}
+.vqb-field-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px 14px;background:#fff;border:1px solid #d4deea;border-radius:10px;padding:12px}
+.vqb-field-grid label{display:flex;gap:6px;align-items:center;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vqb-where-row{background:#fff;border:1px solid #d4deea;border-radius:10px;padding:8px 10px}
+.sql-suggest{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.sql-suggest button{font-family:Consolas,Menlo,monospace;font-size:12px;padding:3px 9px;border-radius:999px;background:#dcebfb;border-color:#b9d2ee;color:#17365d}
+body[data-theme="dark"] .insp-tools,body[data-theme="dark"] .vqb-field-grid,
+body[data-theme="dark"] .vqb-where-row{background:#1d2632;border-color:#2c3a4a;color:#dbe4ef}
+body[data-theme="dark"] .vqb-h{color:#f0c46a}
+body[data-theme="dark"] .insp-attr-count{color:#93a5ba}
+body[data-theme="dark"] .sql-suggest button{background:#243140;border-color:#3a4a5e;color:#dbe7f5}
+body[data-theme="dark"] .bulk-sep{background:#3a4a5e}
+
+/* ---- image diagnostics tiles ---- */
+.card.imgdiag-bad{border-color:#e3b3b3;background:#fdf1f1}
+.card.imgdiag-bad .v{color:#a11}
+.card.imgdiag-good{border-color:#bfe3cc;background:#f0faf3}
+.card.imgdiag-good .v{color:#146c2e}
+body[data-theme="dark"] .card.imgdiag-bad{background:#2a1a1a;border-color:#5c2b2b}
+body[data-theme="dark"] .card.imgdiag-bad .v{color:#ff9c9c}
+body[data-theme="dark"] .card.imgdiag-good{background:#14261b;border-color:#2c5c3d}
+body[data-theme="dark"] .card.imgdiag-good .v{color:#8fe3ae}

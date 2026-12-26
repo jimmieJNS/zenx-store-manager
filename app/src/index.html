@@ -1,10 +1,10 @@
 <!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' https: data:; frame-src 'self' about: data: blob:">
-<title>zenX Store Manager 3.2.19</title><link rel="stylesheet" href="style.css"></head>
+<title>zenX Store Manager 3.3.6</title><link rel="stylesheet" href="style.css"></head>
 <body>
 <header id="titlebar">
   <div class="brand"><div class="mark">zX</div>
-    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.2.19</span></h1><span id="storeLabel">Not connected</span></div>
+    <div class="brand-text"><h1>zenX Store Manager <span class="ver">v3.3.6</span></h1><span id="storeLabel">Not connected</span></div>
   </div>
   <div class="connect">
     <input id="storeUrl" placeholder="https://yourstore.com" spellcheck="false">
@@ -72,18 +72,23 @@
       <label>Price <select id="bulkPriceMode"><option value="pct">% change</option><option value="set">set to $</option><option value="add">add $</option></select>
       <input id="bulkPriceVal" type="number" step="0.01" placeholder="10"></label>
       <button id="bulkPriceBtn">Apply price</button>
-      <label>Qty <input id="bulkQty" type="number" step="1" placeholder="0"></label>
+      <label>Qty <input id="bulkQty" type="number" step="any" placeholder="0"></label>
       <button id="bulkQtyBtn">Set qty</button>
       <button id="bulkOnBtn">Activate</button><button id="bulkOffBtn">Deactivate</button>
       <button id="bulkFreeBtn">Free shipping</button><button id="bulkCallBtn">Call for price</button>
       <label>Category <select id="bulkCat"></select></label>
       <button id="bulkCatBtn">Assign</button>
+      <span class="bulk-sep"></span>
+      <button id="bulkCloneBtn" title="Clone ticked product(s) — or the clicked product — with a new model">⧉ Clone product(s)</button>
+      <button id="bulkAttrCopyBtn" title="Copy attributes from the clicked product">Copy attributes</button>
+      <button id="bulkAttrPasteBtn" title="Paste copied attributes onto ticked product(s)">Paste attributes</button>
+      <button id="bulkAttrClearBtn" class="danger" title="Delete all attributes from ticked product(s)">Clear attributes</button>
     </div>
     <div class="gridwrap tall"><table id="grid"><thead><tr>
       <th><input type="checkbox" id="checkAll"></th><th>ID</th><th>Image</th><th>Model</th><th>Name</th><th class="barcode">Barcode</th>
-      <th>Manufacturer</th><th>Price $</th><th>Qty</th><th>Weight</th><th>Active</th><th>Free ship</th><th>Call price</th><th>Categories</th><th>Modified</th>
+      <th>Manufacturer</th><th>Price $</th><th>Qty</th><th>Weight</th><th>Active</th><th>Shipping</th><th>Call price</th><th>Categories</th><th>Modified</th>
     </tr></thead><tbody></tbody></table></div>
-    <p class="hint">Edit cells directly — changed rows highlight. Click a row to inspect it on the right (every product database field is editable there); drag a row onto the category tree to assign it. Nothing reaches the store until you press <b>Push products</b> (other views have their own Push buttons). Work offline anytime; your pulled store and pending edits are saved on this computer. Import (CSV/XML/Excel) matches by <b>id</b> first, then <b>model</b>; columns: id, model, name, price, quantity, weight, status, free_shipping, call_for_price, image, categories (IDs separated by |).</p>
+    <p class="hint">Edit cells directly — changed rows highlight. Click a row to inspect it on the right (every product database field is editable there); drag a row onto the category tree to assign it. Nothing reaches the store until you press <b>Push products</b> (other views have their own Push buttons). Work offline anytime; your pulled store and pending edits are saved on this computer. Import (CSV/XML/Excel) matches by <b>id</b> first, then <b>model</b>; columns: id, model, name, price, quantity, weight, status, free_shipping, call_for_price, image, categories (IDs, names or Parent &gt; Child paths, separated by | or ;).</p>
    </div>
     </div>
     <div id="categoryEditWrap" hidden>
@@ -187,5 +192,5 @@
     <button id="printClose">Close</button></div>
   <iframe id="printFrame" sandbox="allow-modals allow-same-origin" title="Printable document"></iframe>
 </div></dialog>
-<script src="csv.js"></script><script src="formats.js"></script><script src="helpers.js"></script><script src="license.js"></script><script src="demo.js"></script><script src="views32.js"></script><script src="app.js"></script>
+<script src="csv.js"></script><script src="formats.js"></script><script src="helpers.js"></script><script src="license.js"></script><script src="demo.js"></script><script src="views32.js"></script><script src="core.js"></script><script src="app.js"></script>
 </body></html>

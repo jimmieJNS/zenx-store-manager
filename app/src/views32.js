@@ -139,10 +139,116 @@ function orderItemFromProduct(p, qty, selections) {
       price: +a.price || 0, prefix: a.prefix === '-' ? '-' : '+' })) };
 }
 
+// ---- critical-bug helpers (2026-12-24, pure/tested) ----
+// Import numbers may use a decimal comma (semicolon CSVs from European
+// Excel: "2,50"). A lone comma with no dot is a decimal separator;
+// "1,234.56" keeps the comma as a thousands separator.
+function parseImportNumber(v) {
+  if (typeof v === 'number') return v;
+  let s = String(v == null ? '' : v).trim().replace(/\s+/g, '');
+  if (s === '') return NaN;
+  if (/^-?\d+,\d+$/.test(s)) s = s.replace(',', '.');
+  else s = s.replace(/,/g, '');
+  return Number(s);
+}
+// Resolve an import categories cell to category IDs. Accepts IDs
+// ("9|13"), names ("Flooring"), paths ("Flooring > Vinyl Plank"), or a
+// mix, separated by | or ;. Names used to be stored raw and then
+// intval'd to nothing on push — silently ignored. Unresolved tokens
+// are reported, never dropped quietly.
+function resolveCategoryImport(value, categories) {
+  const cats = categories || [];
+  const byId = new Map(cats.map(c => [String(c.id), c]));
+  const byName = new Map(), byPath = new Map();
+  for (const c of cats) {
+    const n = String(c.name || '').trim().toLowerCase();
+    if (n && !byName.has(n)) byName.set(n, c);
+    const pth = String(c.path || c.name || '').trim().toLowerCase();
+    if (pth && !byPath.has(pth)) byPath.set(pth, c);
+  }
+  const ids = [], unresolved = [];
+  for (const raw of String(value == null ? '' : value).split(/[|;]/)) {
+    const tok = raw.trim();
+    if (!tok) continue;
+    if (/^\d+$/.test(tok) && byId.has(tok)) { ids.push(tok); continue; }
+    const hit = byPath.get(tok.toLowerCase()) || byName.get(tok.toLowerCase());
+    if (hit) { ids.push(String(hit.id)); continue; }
+    unresolved.push(tok);
+  }
+  return { ids: [...new Set(ids)], unresolved };
+}
+// Revenue excludes cancelled/refunded/void/failed/declined/chargeback
+// and quote orders (mirrors the plugin's isRevenueStatusName).
+function isRevenueOrder(o) {
+  return !/cancel|refund|void|fail|declin|chargeback|quote/i
+    .test(String((o && (o.status || o.status_name)) || ''));
+}
+// Address blocks for invoice/packing/credit documents, from
+// detail.addresses or the raw order row's *_name/*_street_address...
+function orderAddressBlocks(detail) {
+  const o = (detail && detail.order) || {};
+  const a = (detail && detail.addresses) || {};
+  const fromRow = prefix => ({
+    name: o[prefix + '_name'] || '', company: o[prefix + '_company'] || '',
+    street_address: o[prefix + '_street_address'] || '',
+    suburb: o[prefix + '_suburb'] || '', city: o[prefix + '_city'] || '',
+    postcode: o[prefix + '_postcode'] || '', state: o[prefix + '_state'] || '',
+    country: o[prefix + '_country'] || '' });
+  const pick = (key, prefix) => {
+    const x = a[key];
+    return x && (x.name || x.street_address || x.city) ? x : fromRow(prefix);
+  };
+  return { customer: pick('customer', 'customers'),
+    delivery: pick('delivery', 'delivery'), billing: pick('billing', 'billing') };
+}
+function formatAddressLines(addr) {
+  if (!addr) return [];
+  const cityLine = [addr.city, addr.state, addr.postcode].filter(Boolean).join(', ')
+    .replace(/, ([^,]*)$/, ' $1');
+  return [addr.name, addr.company, addr.street_address, addr.suburb,
+    cityLine, addr.country].map(x => String(x || '').trim()).filter(Boolean);
+}
+// Sum of totals rows the order editor does not recompute (coupon,
+// gift certificate, store credit, insurance, existing discount...).
+// The plugin preserves those rows on edit; the editor total must
+// include them or it disagrees with the store.
+function preservedTotals(detail) {
+  const managed = ['ot_subtotal', 'ot_shipping', 'ot_tax', 'ot_total'];
+  return ((detail && detail.totals) || [])
+    .filter(t => t.class && !managed.includes(t.class));
+}
+// One editor line -> order_create/order_update item, with full
+// attribute fidelity. Editor price is the FINAL price; base price is
+// adjusted by however much the user changed the final price, so
+// attribute price adjustments are neither lost nor double-counted.
+function orderItemForSave(i) {
+  const finalPrice = +i.price || 0;
+  let attributes, basePrice;
+  if (i.attrSelections && i.attrSelections.length) {
+    attributes = i.attrSelections;
+    basePrice = i.base_price != null ? +i.base_price : finalPrice;
+  } else if (i.attribute_rows && i.attribute_rows.length
+      && String(i.attributes || '') === String(i.attributes_original || '')) {
+    attributes = i.attribute_rows;
+    const origFinal = i.final_price_original != null ? +i.final_price_original : finalPrice;
+    basePrice = (+i.base_price || 0) + (finalPrice - origFinal);
+  } else {
+    attributes = i.attributes || '';
+    basePrice = finalPrice;
+  }
+  return { products_id: i.products_id, orders_products_id: i.orders_products_id || 0,
+    name: i.name, model: i.model, qty: +i.qty || 1,
+    price: Math.max(0, Math.round(basePrice * 10000) / 10000),
+    tax: +i.tax || 0, onetime_charges: +i.onetime_charges || 0,
+    products_prid: i.products_prid || String(i.products_id || ''),
+    attributes };
+}
+
 // Bucket orders by day/week/month for Reports over time.
 function ordersOverTime(orders, bucket) {
   const map = new Map();
   for (const o of orders || []) {
+    if (!isRevenueOrder(o)) continue;
     const d = String(o.date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
     let key = d;
@@ -166,6 +272,7 @@ function additionalReports(stateLike) {
   const pick = p => ({ id: p.id, model: p.model, name: p.name, quantity: p.quantity, price: p.price });
   const byCustomer = new Map();
   for (const o of orders) {
+    if (!isRevenueOrder(o)) continue;
     const k = o.customer || o.email || ('#' + (o.customers_id || '?'));
     const cur = byCustomer.get(k) || { customer: k, email: o.email || '', orders: 0, total: 0 };
     cur.orders++; cur.total += +o.total || 0; byCustomer.set(k, cur);
@@ -213,6 +320,167 @@ function sqlKind(sql) {
   if (SQL_WRITE_RE.test(s)) return 'write';
   return 'read';
 }
+
+// ---------- gaps build: clone / credit memo / visual query (pure, tested) ----------
+// Suggest a free model for a clone: MODEL-COPY, MODEL-COPY2, ... (never
+// silently reuse the original model — duplicate models break picking).
+// ---- Security helpers (2026-12-24 Melio/SM hardening) ----
+// A step-up code is exactly 6 digits (authenticator/TOTP). Anything
+// else never leaves the app; the server verifies it regardless.
+function isStepUpCode(code) {
+  return /^\d{6}$/.test(String(code == null ? '' : code).replace(/\s+/g, ''));
+}
+function normalizeStepUpCode(code) {
+  return String(code == null ? '' : code).replace(/\D/g, '');
+}
+// Warning text for the ping `security` block, '' when nothing to warn.
+// Server decides expiring_soon (<=14 days); this only phrases it.
+function tokenExpiryWarning(sec) {
+  if (!sec || !sec.token_expiring_soon) return '';
+  const days = sec.token_days_left;
+  const when = sec.token_expires_at ? ' on ' + String(sec.token_expires_at).slice(0, 10) : '';
+  const left = (days === null || days === undefined) ? ''
+    : ' (' + days + ' day' + (days === 1 ? '' : 's') + ' left)';
+  return '⚠ This device\'s access token expires' + when + left
+    + ' — rotate it in Zen Cart admin (Tools → zenX Store Manager → Access Tokens)'
+    + ' and paste the new token here before it stops connecting.';
+}
+function melioStepUpNotice(sec) {
+  if (sec && sec.stepup_enrolled) {
+    return 'Approving a Melio payment requires the 6-digit authenticator (step-up) code — verified on the store, no skip. One code approves one payment.';
+  }
+  return '⚠ No step-up authenticator is enrolled on the store yet, so Melio Approve will be refused. Enroll one in Zen Cart admin (Tools → zenX Store Manager → Security) first — there is no skip.';
+}
+
+function cloneModelSuggestion(model, existingModels) {
+  const base = String(model || 'PRODUCT').trim() || 'PRODUCT';
+  const taken = new Set((existingModels || []).map(m => String(m).toLowerCase()));
+  let candidate = base + '-COPY';
+  for (let n = 2; taken.has(candidate.toLowerCase()); n++)
+    candidate = base + '-COPY' + n;
+  return candidate;
+}
+// Plan an attribute paste against local rows (demo + preview counts).
+// Attribute identity is option+value; replace drops target rows first.
+function planAttributeCopy(sourceAttrs, targetAttrs, mode) {
+  const key = a => String(a.option || '') + ':' + String(a.value || '');
+  const have = new Set((targetAttrs || []).map(key));
+  const add = [], skip = [];
+  for (const a of sourceAttrs || []) {
+    if (mode === 'merge' && have.has(key(a))) skip.push(a);
+    else { add.push(a); have.add(key(a)); }
+  }
+  return { add, skip, removed: mode === 'merge' ? 0 : (targetAttrs || []).length };
+}
+// Credit memo math: every line and total negated, rounded to cents.
+function creditMemoLines(detail) {
+  const items = ((detail && detail.products) || []).map(i => ({
+    qty: +i.qty || 0, name: i.name || '', model: i.model || '',
+    attributes: i.attributes || '', price: -Math.abs(+i.price || 0),
+    lineTotal: -Math.round(Math.abs((+i.qty || 0) * (+i.price || 0)) * 100) / 100
+  }));
+  const totals = ((detail && detail.totals) || []).map(t => ({
+    title: t.title || '', value: -Math.abs(+t.value || 0)
+  }));
+  const creditDue = totals.length
+    ? Math.abs(totals[totals.length - 1].value)
+    : Math.abs(items.reduce((s, i) => s + i.lineTotal, 0));
+  return { items, totals, creditDue: Math.round(creditDue * 100) / 100 };
+}
+const SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const sqlIdent = name => {
+  const n = String(name || '').trim();
+  if (!SQL_IDENT_RE.test(n)) throw new Error('Bad table/field name: ' + n);
+  return '`' + n + '`';
+};
+const sqlLiteral = v => {
+  const s = String(v ?? '').trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) return s;
+  return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "''") + "'";
+};
+const VQB_OPS = ['=', '!=', '>', '>=', '<', '<=', 'LIKE', 'NOT LIKE',
+  'IN', 'NOT IN', 'BETWEEN', 'IS NULL', 'IS NOT NULL'];
+// Visual Query Builder -> one read-only SELECT. Identifiers are validated
+// and backticked, values escaped, limit clamped — the result still runs
+// through the guarded custom_sql action (read-only by default).
+function buildVisualQuery(spec) {
+  const s = spec || {};
+  if (!s.table) throw new Error('Pick a table first');
+  const fields = (s.fields || []).filter(Boolean);
+  const select = fields.length ? fields.map(sqlIdent).join(', ') : '*';
+  let sql = 'SELECT ' + (s.distinct ? 'DISTINCT ' : '') + select +
+    '\nFROM ' + sqlIdent(s.table);
+  const conds = (s.where || []).filter(w => w && w.field && VQB_OPS.includes(w.op));
+  conds.forEach((w, ix) => {
+    const join = ix === 0 ? 'WHERE' : (w.join === 'OR' ? 'OR' : 'AND');
+    let cond;
+    if (w.op === 'IS NULL' || w.op === 'IS NOT NULL') cond = sqlIdent(w.field) + ' ' + w.op;
+    else if (w.op === 'IN' || w.op === 'NOT IN') {
+      const vals = String(w.value ?? '').split(',').map(x => x.trim()).filter(x => x !== '');
+      if (!vals.length) throw new Error('IN needs at least one value (comma separated)');
+      cond = sqlIdent(w.field) + ' ' + w.op + ' (' + vals.map(sqlLiteral).join(', ') + ')';
+    } else if (w.op === 'BETWEEN') {
+      const parts = String(w.value ?? '').split(/\s+and\s+|,/i).map(x => x.trim()).filter(Boolean);
+      if (parts.length !== 2) throw new Error('BETWEEN needs two values, e.g. 10 and 50');
+      cond = sqlIdent(w.field) + ' BETWEEN ' + sqlLiteral(parts[0]) + ' AND ' + sqlLiteral(parts[1]);
+    } else if (w.op === 'LIKE' || w.op === 'NOT LIKE') {
+      const raw = String(w.value ?? '');
+      const v = raw.includes('%') ? raw : '%' + raw + '%';
+      cond = sqlIdent(w.field) + ' ' + w.op + ' ' + sqlLiteral(v);
+    } else {
+      if (String(w.value ?? '').trim() === '') throw new Error('A where value is empty');
+      cond = sqlIdent(w.field) + ' ' + w.op + ' ' + sqlLiteral(w.value);
+    }
+    sql += '\n' + join + ' ' + cond;
+  });
+  if (s.orderBy) sql += '\nORDER BY ' + sqlIdent(s.orderBy) +
+    (String(s.orderDir).toUpperCase() === 'DESC' ? ' DESC' : ' ASC');
+  const limit = Math.max(1, Math.min(500, parseInt(s.limit, 10) || 100));
+  sql += '\nLIMIT ' + limit;
+  const offset = Math.max(0, parseInt(s.offset, 10) || 0);
+  if (offset) sql += ' OFFSET ' + offset;
+  return sql;
+}
+// Light SQL formatter: clause keywords on their own lines, AND/OR indented.
+// Quoted strings are protected so formatting never changes meaning.
+function formatSql(sql) {
+  const strings = [];
+  let s = String(sql || '').replace(/'(?:\\.|''|[^'\\])*'/g, m => {
+    strings.push(m); return '\u0001' + (strings.length - 1) + '\u0002';
+  });
+  s = s.replace(/\s+/g, ' ').trim().replace(/;$/, '');
+  s = s.replace(/\b(SELECT DISTINCT|SELECT|FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET|JOIN|LEFT JOIN|RIGHT JOIN|INNER JOIN|UNION ALL|UNION|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM)\b/gi,
+    m => '\n' + m.toUpperCase());
+  s = s.replace(/\b(AND|OR)\b/gi, m => '\n  ' + m.toUpperCase());
+  s = s.replace(/,\s*/g, ', ');
+  s = s.split('\n').map(l => l.trimEnd()).filter(l => l.trim() !== '').join('\n').trim();
+  return s.replace(/\u0001(\d+)\u0002/g, (m, i) => strings[+i]);
+}
+const SQL_KEYWORDS = ['SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'ORDER BY', 'GROUP BY',
+  'HAVING', 'LIMIT', 'OFFSET', 'JOIN', 'LEFT JOIN', 'ON', 'AS', 'DISTINCT', 'COUNT(*)',
+  'SUM(', 'AVG(', 'MAX(', 'MIN(', 'LIKE', 'IN', 'IS NULL', 'IS NOT NULL', 'BETWEEN',
+  'CASE WHEN', 'THEN', 'ELSE', 'END', 'NOW()', 'DATE(', 'COALESCE(', 'IFNULL('];
+// Autocomplete for the SQL editor: completes the word at the cursor from
+// keywords + known tables + known columns (schema fetched via the bridge).
+function sqlAutocomplete(text, cursor, schema) {
+  const before = String(text || '').slice(0, cursor == null ? String(text || '').length : cursor);
+  const m = before.match(/([A-Za-z_][A-Za-z0-9_]*)$/);
+  const prefix = m ? m[1] : '';
+  if (prefix.length < 2) return { prefix, suggestions: [] };
+  const sch = schema || {};
+  const pool = [...SQL_KEYWORDS, ...(sch.tables || []),
+    ...Object.values(sch.columnsByTable || {}).flat()];
+  const seen = new Set(), out = [];
+  for (const cand of pool) {
+    const c = String(cand);
+    if (c.toLowerCase().startsWith(prefix.toLowerCase()) &&
+        c.toLowerCase() !== prefix.toLowerCase() && !seen.has(c.toLowerCase())) {
+      seen.add(c.toLowerCase()); out.push(c);
+    }
+    if (out.length >= 12) break;
+  }
+  return { prefix, suggestions: out };
+}
 function nextRunFor(task, from) {
   const base = from ? new Date(from) : new Date();
   const [hh, mm] = String(task.time || '02:00').split(':').map(n => parseInt(n, 10) || 0);
@@ -242,7 +510,14 @@ const isSensitiveKey = k => /password|passwd|secret|token|api[_-]?key|private[_-
 const lsGet = (k, dflt) => { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? dflt : v; } catch { return dflt; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const PREF_DEFAULTS = { pageSize: 500, confirmPush: true, adminPath: '', adminPaths: {}, appLanguage: 'en',
-  theme: 'zenx-navy', resizeEnabled: true, resizeMaxW: 1200, resizeMaxH: 1200, resizeQuality: 85, resizeFormat: 'keep' };
+  theme: 'zenx-navy', resizeEnabled: true, resizeMaxW: 1200, resizeMaxH: 1200, resizeQuality: 85, resizeFormat: 'keep',
+  convertWebpToJpg: false, // WebP kept as .webp unless the user opts in to JPG
+  // Per-type desktop caps (v3.3.3): 0 = use the store's per-type
+  // setting (Tools > zenX Store Manager > Overview > Image uploads
+  // in Zen Cart admin). A size here can only shrink further.
+  resizeCategoryMaxW: 0, resizeCategoryMaxH: 0, resizeCategoryQuality: 90,
+  resizeManufacturerMaxW: 0, resizeManufacturerMaxH: 0, resizeManufacturerQuality: 90,
+  resizeAttributeMaxW: 0, resizeAttributeMaxH: 0, resizeAttributeQuality: 90 };
 const prefs = () => ({ ...PREF_DEFAULTS, ...lsGet('zenx-prefs-v1', {}) });
 const savePrefs = patch => lsSet('zenx-prefs-v1', { ...prefs(), ...patch });
 const prefConfirmPush = () => prefs().confirmPush !== false;
@@ -286,6 +561,173 @@ function recordFtpQueue(entry) {
 }
 const getScheduledTasks = () => lsGet('zenx-scheduled-tasks-v1', []);
 const setScheduledTasks = t => lsSet('zenx-scheduled-tasks-v1', t);
+
+// ---------- image diagnostics pure helpers (tested) ----------
+// Mirror of the plugin scan rules, used for demo data and unit tests:
+// _MED/_LRG variants and additional images (base_01...) of a referenced
+// base are never "unused", placeholders are skipped, and a file whose
+// filename is referenced in another folder is listed but not deletable
+// (shared category filenames are never deleted).
+function formatBytes(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  if (b < 1024 * 1024 * 1024) return (b / 1048576).toFixed(2) + ' MB';
+  return (b / 1073741824).toFixed(2) + ' GB';
+}
+function imgDiagNormalize(v) {
+  let s = String(v ?? '').trim().replace(/\\/g, '/');
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  s = s.replace(/^\/+/, '');
+  if (/^images\//i.test(s)) s = s.slice(7);
+  const parts = [];
+  for (const seg of s.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') return null;
+    parts.push(seg);
+  }
+  return parts.join('/');
+}
+const IMG_PLACEHOLDER_STEMS = ['no_image', 'noimage', 'no_picture', 'nopicture',
+  'placeholder', 'blank', 'pixel_trans', 'transparent', 'coming_soon',
+  'image_coming_soon', 'default_image'];
+function imgDiagIsPlaceholder(rel) {
+  const stem = String(rel || '').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+  return IMG_PLACEHOLDER_STEMS.includes(stem) || stem.startsWith('placeholder');
+}
+function classifyImageDiagnostics(input) {
+  const inp = input || {};
+  const files = (inp.files || []).map(f => ({
+    path: imgDiagNormalize(f.path), size: Number(f.size) || 0,
+    modified: f.modified || '' })).filter(f => f.path);
+  const fileMap = new Map(files.map(f => [f.path.toLowerCase(), f]));
+  const refs = new Map(), basenames = new Set(), stemsByDir = new Map();
+  const addRef = rel => {
+    if (!rel || /^https?:\/\//i.test(rel)) return;
+    const lower = rel.toLowerCase();
+    refs.set(lower, (refs.get(lower) || 0) + 1);
+    basenames.add(lower.split('/').pop());
+    const dir = lower.includes('/') ? lower.slice(0, lower.lastIndexOf('/')) : '';
+    if (!stemsByDir.has(dir)) stemsByDir.set(dir, new Set());
+    stemsByDir.get(dir).add(lower.split('/').pop().replace(/\.[^.]+$/, ''));
+  };
+  const groups = [['products', 'product'], ['categories', 'category'],
+    ['manufacturers', 'manufacturer']];
+  for (const [key] of groups) for (const r of inp[key] || []) addRef(imgDiagNormalize(r.image));
+  // Additional-image counts per base (base_01...; _MED/_LRG excluded).
+  const addCounts = new Map();
+  for (const f of files) {
+    const lower = f.path.toLowerCase();
+    const dir = lower.includes('/') ? lower.slice(0, lower.lastIndexOf('/')) : '';
+    const name = lower.split('/').pop();
+    const stem = name.replace(/\.[^.]+$/, ''), ext = (name.match(/\.([^.]+)$/) || [])[1] || '';
+    let pos = 0;
+    while ((pos = stem.indexOf('_', pos)) !== -1) {
+      const suffix = '_' + stem.slice(pos + 1);
+      if (suffix !== '_med' && suffix !== '_lrg') {
+        const k = dir + '|' + stem.slice(0, pos) + '|' + ext;
+        addCounts.set(k, (addCounts.get(k) || 0) + 1);
+      }
+      pos++;
+    }
+  }
+  const summary = { products_total: 0, products_ok: 0, products_no_image: 0,
+    products_missing: 0, products_external: 0, categories_total: 0,
+    categories_ok: 0, categories_no_image: 0, categories_missing: 0,
+    manufacturers_total: 0, manufacturers_ok: 0, manufacturers_no_image: 0,
+    manufacturers_missing: 0, files_total: files.length,
+    files_bytes: files.reduce((s, f) => s + f.size, 0),
+    unused_count: 0, unused_bytes: 0, unused_deletable_count: 0,
+    unused_deletable_bytes: 0, protected_variant: 0,
+    protected_additional: 0, protected_placeholder: 0, skipped_symlinks: 0 };
+  const out = { summary, products: [], categories: [], manufacturers: [], unused: [] };
+  for (const [key, type] of groups) {
+    for (const r of inp[key] || []) {
+      const rel = imgDiagNormalize(r.image);
+      let flag, exists = false, size = 0;
+      if (rel === '') flag = 'no_image';
+      else if (rel === null) flag = 'missing';
+      else if (/^https?:\/\//i.test(rel)) { flag = type === 'product' ? 'external' : 'ok'; exists = true; }
+      else {
+        const hit = fileMap.get(rel.toLowerCase());
+        flag = hit ? 'ok' : 'missing'; exists = !!hit; size = hit ? hit.size : 0;
+      }
+      let additional = 0;
+      if (rel && !/^https?:\/\//i.test(rel)) {
+        const lower = rel.toLowerCase();
+        const dir = lower.includes('/') ? lower.slice(0, lower.lastIndexOf('/')) : '';
+        const name = lower.split('/').pop();
+        additional = addCounts.get(dir + '|' + name.replace(/\.[^.]+$/, '')
+          + '|' + ((name.match(/\.([^.]+)$/) || [])[1] || '')) || 0;
+      }
+      out[key].push({ type, id: r.id, model: r.model || '', name: r.name || '',
+        status: r.status ?? null, image: rel ?? String(r.image || ''), flag,
+        exists, size, additional_count: type === 'product' ? additional : 0,
+        shared_count: rel ? (refs.get(rel.toLowerCase()) || 0) : 0 });
+      summary[key + '_total']++;
+      summary[key + '_' + flag]++;
+    }
+  }
+  for (const f of files) {
+    const lower = f.path.toLowerCase();
+    if (refs.has(lower)) continue;
+    if (imgDiagIsPlaceholder(f.path)) { summary.protected_placeholder++; continue; }
+    const dir = lower.includes('/') ? lower.slice(0, lower.lastIndexOf('/')) : '';
+    const stem = lower.split('/').pop().replace(/\.[^.]+$/, '');
+    const stems = stemsByDir.get(dir) || new Set();
+    if ((stem.endsWith('_med') && stems.has(stem.slice(0, -4)))
+        || (stem.endsWith('_lrg') && stems.has(stem.slice(0, -4)))) {
+      summary.protected_variant++; continue;
+    }
+    let additional = false, pos = 0;
+    while ((pos = stem.indexOf('_', pos)) !== -1) {
+      if (stems.has(stem.slice(0, pos))) { additional = true; break; }
+      pos++;
+    }
+    if (additional) { summary.protected_additional++; continue; }
+    const shared = basenames.has(lower.split('/').pop());
+    out.unused.push({ type: 'unused', id: 0, model: '', name: f.path.split('/').pop(),
+      status: null, image: f.path, flag: 'unused', exists: true, size: f.size,
+      modified: f.modified, additional_count: 0, deletable: !shared,
+      protected_reason: shared ? 'shared_filename' : '' });
+    summary.unused_count++; summary.unused_bytes += f.size;
+    if (!shared) { summary.unused_deletable_count++; summary.unused_deletable_bytes += f.size; }
+  }
+  out.unused.sort((a, b) => a.image.localeCompare(b.image));
+  return out;
+}
+function imgDiagTiles(s) {
+  const n = v => (Number(v) || 0).toLocaleString();
+  return [
+    { key: 'ok', label: 'Products with image', value: n(s.products_ok),
+      sub: 'of ' + n(s.products_total) + ' products', cls: '' },
+    { key: 'no_image', label: 'No image', value: n(s.products_no_image),
+      sub: 'products with no picture set', cls: '' },
+    { key: 'missing', label: 'Missing / broken', value: n(s.products_missing),
+      sub: 'picture set, file not on server', cls: 'imgdiag-bad' },
+    { key: 'unused', label: 'Unused files', value: n(s.unused_count),
+      sub: formatBytes(s.unused_bytes) + ' not used by any product', cls: 'imgdiag-good' },
+    { key: 'catman', label: 'Category / manufacturer missing',
+      value: n((s.categories_missing || 0) + (s.manufacturers_missing || 0)),
+      sub: n(s.categories_missing) + ' categories · ' + n(s.manufacturers_missing) + ' manufacturers',
+      cls: (s.categories_missing || s.manufacturers_missing) ? 'imgdiag-bad' : '' }
+  ];
+}
+function imgDiagExportRows(rows) {
+  return (rows || []).map(r => ({ type: r.type || '', id: r.id ?? '',
+    model: r.model || '', name: r.name || '', status: r.status ?? '',
+    image: r.image || '', flag: r.flag || '', exists: r.exists ? 'yes' : 'no',
+    size_bytes: r.size || 0, additional_count: r.additional_count || 0,
+    shared_count: r.shared_count || 0, modified: r.modified || '',
+    deletable: r.deletable === undefined ? '' : (r.deletable ? 'yes' : 'no') }));
+}
+function imgDiagSelectionTotals(selected) {
+  const entries = selected instanceof Map ? [...selected.entries()]
+    : Object.entries(selected || {});
+  return { count: entries.length,
+    bytes: entries.reduce((s, [, v]) => s + (Number(v) || 0), 0) };
+}
 
 // ---------- shared view helpers ----------
 let currentRibbon = 'Store';
@@ -938,6 +1380,12 @@ function renderCustomerAdd() {
     const item = { firstname: $('#cu-first').value.trim(), lastname: $('#cu-last').value.trim(),
       email: $('#cu-email').value.trim(), telephone: $('#cu-phone').value.trim(),
       newsletter: +$('#cu-news').value };
+    // Full name typed in the first-name box: split it instead of
+    // failing on the store for a missing last name.
+    if (!item.lastname) {
+      const m = item.firstname.match(/^(.*\S)\s+(\S+)$/);
+      if (m) { item.firstname = m[1]; item.lastname = m[2]; }
+    }
     if (!item.firstname || !item.email) return status('Enter at least a first name and an email for the new customer.');
     if (!confirm(`Add customer ${item.firstname} ${item.lastname} <${item.email}>${state.demo ? ' to demo data' : ' to the store'}?`)) return;
     try {
@@ -963,7 +1411,12 @@ function demoOrderDetail(order) {
     { products_id: p2.id, name: p2.name, model: p2.model, qty: 1, price: +p2.price, attributes: 'Color: Honey Pecan' }
   ];
   const subtotal = items.reduce((s, i) => s + i.qty * i.price, 0);
+  const demoAddr = { name: order.customer || 'Demo Customer', company: '',
+    street_address: '7105 US-19', suburb: '', city: 'New Port Richey',
+    postcode: '34652', state: 'FL', country: 'United States' };
   return {
+    addresses: { customer: { ...demoAddr, email: order.email || '', telephone: '' },
+      delivery: { ...demoAddr }, billing: { ...demoAddr } },
     order: { ...order },
     products: items,
     totals: [
@@ -995,17 +1448,35 @@ function normalizeOrderDetail(d) {
     payment_method: o.payment_method ?? '',
     shipping_method: o.shipping_method ?? o.shipping_module ?? '',
     total: +(o.total ?? o.order_total ?? 0) || 0 };
-  d.products = (d.products || []).map(i => ({
-    ...i,
-    products_id: i.products_id ?? i.id ?? 0,
-    name: i.name ?? i.products_name ?? '',
-    model: i.model ?? i.products_model ?? '',
-    qty: +(i.qty ?? i.products_quantity ?? 1) || 1,
-    price: +(i.price ?? i.final_price ?? i.products_price ?? 0) || 0,
-    attributes: Array.isArray(i.attributes)
-      ? i.attributes.map(a => [a.products_options ?? a.option ?? '',
-          a.products_options_value ?? a.value ?? ''].filter(Boolean).join(': ')).join('; ')
-      : (i.attributes || '') }));
+  d.products = (d.products || []).map(i => {
+    // Attribute rows are kept whole (price/prefix/weight/free/discounted/
+    // onetime) so an edit round-trips them; the text form is display
+    // only. The value column is products_options_values (plural) — the
+    // singular key read before blanked every attribute value.
+    const attrRows = Array.isArray(i.attributes) ? i.attributes : null;
+    const attrText = attrRows
+      ? attrRows.map(a => [a.products_options ?? a.option ?? a.name ?? '',
+          a.products_options_values ?? a.products_options_value ?? a.value ?? '']
+          .filter(Boolean).join(': ')).join('; ')
+      : (i.attributes || '');
+    const finalPrice = +(i.price ?? i.final_price ?? i.products_price ?? 0) || 0;
+    return {
+      ...i,
+      products_id: i.products_id ?? i.id ?? 0,
+      orders_products_id: i.orders_products_id ?? 0,
+      name: i.name ?? i.products_name ?? '',
+      model: i.model ?? i.products_model ?? '',
+      qty: +(i.qty ?? i.products_quantity ?? 1) || 1,
+      price: finalPrice,
+      base_price: +(i.products_price ?? finalPrice) || 0,
+      final_price_original: finalPrice,
+      tax: +(i.tax ?? i.products_tax ?? 0) || 0,
+      onetime_charges: +(i.onetime_charges ?? 0) || 0,
+      products_prid: i.products_prid ?? String(i.products_id ?? i.id ?? ''),
+      attribute_rows: attrRows,
+      attributes: attrText,
+      attributes_original: attrText };
+  });
   d.totals = (d.totals || []).map(t => ({ ...t,
     title: t.title ?? '', value: +t.value || 0, class: t.class ?? '' }));
   d.history = (d.history || d.status_history || []).map(h => ({
@@ -1022,9 +1493,17 @@ async function loadOrderDetail(id) {
   }
   return normalizeOrderDetail(await api32('order_detail', { query: { id } }));
 }
-function orderItemsTotals(items, shippingCost) {
-  const subtotal = items.reduce((s, i) => s + (+i.qty || 0) * (+i.price || 0), 0);
-  return { subtotal, shipping: +shippingCost || 0, total: subtotal + (+shippingCost || 0) };
+function orderItemsTotals(items, shippingCost, detail) {
+  // One-time charges are part of the subtotal (Zen Cart core and the
+  // plugin both count them); leaving them out showed a lower total in
+  // the editor than the server saved.
+  const subtotal = items.reduce((s, i) => s + (+i.qty || 0) * (+i.price || 0)
+    + (+i.onetime_charges || 0), 0);
+  const tax = items.reduce((s, i) => s + (+i.qty || 0) * (+i.price || 0) * (+i.tax || 0) / 100, 0);
+  const preserved = preservedTotals(detail);
+  const preservedSum = preserved.reduce((s, t) => s + (+t.value || 0), 0);
+  return { subtotal, tax, shipping: +shippingCost || 0, preserved, preservedSum,
+    total: subtotal + tax + (+shippingCost || 0) + preservedSum };
 }
 function renderOrderTools() {
   const host = $('#orderToolsHost');
@@ -1036,11 +1515,13 @@ function renderOrderTools() {
       <button id="ordDetails">Order Details</button>
       <button id="ordInvoice">🧾 Invoice</button>
       <button id="ordPacking">📦 Packing Slip</button>
+      <button id="ordCredit">↩ Credit Memo</button>
+      <button id="ordDocTpl">Doc templates…</button>
       <button id="ordEmail">✉ Send Email</button>
       <button id="ordLabel">🚚 Create Shipping Label</button>
       <button id="ordAddCustomer">＋ Add Customer</button>
       <button id="ordDelete" class="danger">Delete Order</button>
-      <span class="hint">Tick one order in the grid for Edit / Details / Invoice / Packing Slip / Email / Label / Delete.</span>
+      <span class="hint">Tick one order in the grid for Edit / Details / Invoice / Packing Slip / Credit Memo / Email / Label / Delete.</span>
     </div>
     <div id="orderWorkHost"></div>`;
   const need = fn => async () => {
@@ -1053,6 +1534,8 @@ function renderOrderTools() {
   host.querySelector('#ordDetails').onclick = need(o => openOrderEditor('detail', o));
   host.querySelector('#ordInvoice').onclick = need(o => printOrder(o, 'invoice'));
   host.querySelector('#ordPacking').onclick = need(o => printOrder(o, 'packing'));
+  host.querySelector('#ordCredit').onclick = need(o => printOrder(o, 'credit'));
+  host.querySelector('#ordDocTpl').onclick = () => renderDocTemplates(host.querySelector('#orderWorkHost'));
   host.querySelector('#ordEmail').onclick = need(o => emailOrder(o));
   host.querySelector('#ordLabel').onclick = need(o => openShippingLabel(o.id));
   host.querySelector('#ordAddCustomer').onclick = () => switchTab('customers');
@@ -1083,32 +1566,99 @@ async function emailOrder(order) {
   await api32('order_email', { method: 'POST', body: { id: order.id, to, subject, body } });
   status(`Email sent to ${to} about order #${order.id}.`);
 }
-function orderDocHtml(detail, kind) {
+// Flexible order-document templates (invoice / packing slip / credit
+// memo): header line, footer and the default credit-memo reason are
+// editable in Orders → Doc templates and saved on this computer.
+const DOC_TPL_DEFAULTS = { header: '', footer: 'Thank you for your business.',
+  creditReason: 'Returned / cancelled items', creditFooter:
+  'This credit memo applies to the order above. Keep it with your records.' };
+const docTemplates = () => ({ ...DOC_TPL_DEFAULTS, ...lsGet('zenx-doc-templates-v1', {}) });
+function renderDocTemplates(host) {
+  const t = docTemplates();
+  host.innerHTML = `<div class="order-editor" id="docTplPanel">
+    <h3 style="margin:0 0 8px">Order document templates</h3>
+    <p class="hint">Used on Invoice, Packing Slip and Credit Memo printouts. Saved on this computer only.</p>
+    <label class="insp-field">Header line (under store name — address / phone)
+      <input id="dtHeader" value="${esc(t.header)}" placeholder="7105 US-19, New Port Richey, FL 34652 · 727-807-9516"></label>
+    <label class="insp-field">Invoice / packing slip footer
+      <input id="dtFooter" value="${esc(t.footer)}"></label>
+    <label class="insp-field">Default credit memo reason
+      <input id="dtCreditReason" value="${esc(t.creditReason)}"></label>
+    <label class="insp-field">Credit memo footer
+      <input id="dtCreditFooter" value="${esc(t.creditFooter)}"></label>
+    <div class="toolbar"><button id="dtSave" class="primary">Save templates</button>
+    <button id="dtClose">Close</button></div></div>`;
+  host.querySelector('#dtSave').onclick = () => {
+    lsSet('zenx-doc-templates-v1', {
+      header: host.querySelector('#dtHeader').value.trim(),
+      footer: host.querySelector('#dtFooter').value.trim(),
+      creditReason: host.querySelector('#dtCreditReason').value.trim(),
+      creditFooter: host.querySelector('#dtCreditFooter').value.trim() });
+    status('Document templates saved on this computer.');
+    host.innerHTML = '';
+  };
+  host.querySelector('#dtClose').onclick = () => { host.innerHTML = ''; };
+  host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function orderDocHtml(detail, kind, opts) {
   const o = detail.order || {};
-  const items = detail.products || [];
-  const totals = detail.totals || [];
-  const showPrices = kind === 'invoice';
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${kind === 'invoice' ? 'Invoice' : 'Packing Slip'} #${esc(o.id)}</title>
+  const tpl = docTemplates();
+  const isCredit = kind === 'credit';
+  const credit = isCredit ? creditMemoLines(detail) : null;
+  const items = isCredit ? credit.items : (detail.products || []);
+  const totals = isCredit ? credit.totals : (detail.totals || []);
+  const showPrices = kind === 'invoice' || isCredit;
+  const title = isCredit ? 'Credit Memo' : kind === 'invoice' ? 'Invoice' : 'Packing Slip';
+  const docMoney = v => (+v < 0 ? '-' : '') + money(Math.abs(+v || 0));
+  const reason = (opts && opts.reason) || tpl.creditReason;
+  const creditDate = (opts && opts.date) || new Date().toISOString().slice(0, 10);
+  const addrs = orderAddressBlocks(detail);
+  const addrBlock = (label, addr) => {
+    const lines = formatAddressLines(addr);
+    return lines.length
+      ? `<div style="flex:1;min-width:200px"><b>${label}</b><br>${lines.map(esc).join('<br>')}</div>` : '';
+  };
+  const addrHtml = `<div style="display:flex;gap:24px;flex-wrap:wrap;margin-top:12px">`
+    + addrBlock('Bill to', addrs.billing.name || addrs.billing.street_address ? addrs.billing : addrs.customer)
+    + addrBlock('Ship to', addrs.delivery)
+    + '</div>';
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${title} #${esc(o.id)}</title>
   <style>body{font:14px Arial,sans-serif;color:#16283f;margin:36px}h1{color:#17365d;margin:0 0 4px}
   table{border-collapse:collapse;width:100%;margin-top:16px}th{background:#17365d;color:#fff;text-align:left;padding:8px}
-  td{padding:7px 8px;border-bottom:1px solid #d4deea}.r{text-align:right}.tot td{font-weight:700;border:none}</style></head><body>
-  <h1>${kind === 'invoice' ? 'Invoice' : 'Packing Slip'} — Order #${esc(o.id)}</h1>
-  <p>${esc(state.storeName || 'Store')}<br>Customer: <b>${esc(o.customer || '')}</b> ${esc(o.email || '')}<br>
-  Date: ${esc(o.date || '')} · Status: ${esc(o.status || '')}
+  td{padding:7px 8px;border-bottom:1px solid #d4deea}.r{text-align:right}.tot td{font-weight:700;border:none}
+  .credit{color:#a11}</style></head><body>
+  <h1>${title} — Order #${esc(o.id)}</h1>
+  <p><b>${esc(state.storeName || 'Store')}</b>${tpl.header ? `<br>${esc(tpl.header)}` : ''}<br>
+  Customer: <b>${esc(o.customer || '')}</b> ${esc(o.email || '')}<br>
+  ${isCredit ? `Credit date: ${esc(creditDate)} · Original order date: ${esc(o.date || '')}<br>Reason: ${esc(reason)}`
+    : `Date: ${esc(o.date || '')} · Status: ${esc(o.status || '')}`}
   ${showPrices && o.payment_method ? `<br>Payment: ${esc(o.payment_method)}` : ''}
   ${o.shipping_method ? `<br>Shipping: ${esc(o.shipping_method)}` : ''}</p>
+  ${addrHtml}
   <table><thead><tr><th>Qty</th><th>Product</th><th>Model</th>${showPrices ? '<th class="r">Price</th><th class="r">Line total</th>' : ''}</tr></thead>
   <tbody>${items.map(i => `<tr><td>${esc(i.qty)}</td><td>${esc(i.name)}${i.attributes ? `<br><small>${esc(i.attributes)}</small>` : ''}</td>
-    <td>${esc(i.model || '')}</td>${showPrices ? `<td class="r">${money(i.price)}</td><td class="r">${money((+i.qty || 0) * (+i.price || 0))}</td>` : ''}</tr>`).join('')}</tbody></table>
-  ${showPrices ? `<table class="tot">${totals.map(t => `<tr><td class="r">${esc(t.title)}</td><td class="r" style="width:130px">${money(t.value)}</td></tr>`).join('')}</table>` : ''}
-  <p style="margin-top:28px">Thank you for your business.</p></body></html>`;
+    <td>${esc(i.model || '')}</td>${showPrices ? `<td class="r">${docMoney(i.price)}</td><td class="r">${docMoney(isCredit ? i.lineTotal : (+i.qty || 0) * (+i.price || 0))}</td>` : ''}</tr>`).join('')}</tbody></table>
+  ${showPrices ? `<table class="tot">${totals.map(t => `<tr><td class="r">${esc(t.title)}</td><td class="r" style="width:130px">${docMoney(t.value)}</td></tr>`).join('')}
+  ${isCredit ? `<tr><td class="r credit">Credit due to customer:</td><td class="r credit" style="width:130px">${docMoney(credit.creditDue)}</td></tr>` : ''}</table>` : ''}
+  <p style="margin-top:28px">${esc(isCredit ? tpl.creditFooter : tpl.footer)}</p></body></html>`;
 }
 async function printOrder(order, kind) {
+  let opts = {};
+  if (kind === 'credit') {
+    const reason = prompt(`Credit memo for order #${order.id} (${order.customer}, ${money(order.total)}).\nReason for the credit:`,
+      docTemplates().creditReason);
+    if (reason === null) return status('Credit memo cancelled.');
+    opts = { reason: reason.trim() || docTemplates().creditReason,
+      date: new Date().toISOString().slice(0, 10) };
+  }
   const detail = await loadOrderDetail(order.id);
   const dlg = $('#printDialog');
-  $('#printTitle').textContent = `${kind === 'invoice' ? 'Invoice' : 'Packing Slip'} — Order #${order.id}`;
-  $('#printFrame').srcdoc = orderDocHtml(detail, kind);
+  const title = kind === 'credit' ? 'Credit Memo' : kind === 'invoice' ? 'Invoice' : 'Packing Slip';
+  $('#printTitle').textContent = `${title} — Order #${order.id}`;
+  $('#printFrame').srcdoc = orderDocHtml(detail, kind, opts);
   if (!dlg.open) dlg.showModal();
+  if (kind === 'credit')
+    status(`Credit memo for order #${order.id} ready to print. Printing does not refund money or change the order — refund in your payment processor / books.`);
 }
 async function openOrderEditor(mode, order) {
   const host = $('#orderWorkHost');
@@ -1127,6 +1677,20 @@ async function openOrderEditor(mode, order) {
     payment: order ? (order.payment_method || '') : 'Quote Only',
     status_id: order ? order.status_id : 1,
     comments: '',
+    addresses: (() => {
+      const o = (detail && detail.order) || {};
+      const block = prefix => ({
+        name: o[prefix + '_name'] || '', company: o[prefix + '_company'] || '',
+        street: o[prefix + '_street_address'] || '', suburb: o[prefix + '_suburb'] || '',
+        city: o[prefix + '_city'] || '', postcode: o[prefix + '_postcode'] || '',
+        state: o[prefix + '_state'] || '', country: o[prefix + '_country'] || '' });
+      return { customer: block('customers'), delivery: block('delivery'),
+        billing: block('billing') };
+    })(),
+    orderEmail: (detail && detail.order && (detail.order.customers_email_address || detail.order.email)) || '',
+    orderTelephone: (detail && detail.order && detail.order.customers_telephone) || '',
+    couponCode: (detail && detail.order && detail.order.coupon_code) || '',
+    couponAmount: '', discountAmount: '', taxOverride: '',
     productQuery: '', productResults: null, productTotal: null,
     productCache: {}, attrCache: {}, attrGroups: [], attrProductId: ''
   };
@@ -1138,7 +1702,19 @@ function renderOrderEditor() {
   const w = orderWork;
   if (!host || !w) return;
   const readonly = w.mode === 'detail';
-  const totals = orderItemsTotals(w.items, w.shippingCost);
+  const totals = orderItemsTotals(w.items, w.shippingCost, w.detail);
+  // Coupon/discount/tax overrides replace their preserved rows in the preview.
+  if (w.couponAmount !== '' && w.couponAmount != null) {
+    totals.preserved = totals.preserved.filter(t => t.class !== 'ot_coupon');
+    if (+w.couponAmount > 0) totals.preserved.push({ title: 'Coupon:', class: 'ot_coupon', value: -Math.abs(+w.couponAmount) });
+  }
+  if (w.discountAmount !== '' && w.discountAmount != null) {
+    totals.preserved = totals.preserved.filter(t => t.class !== 'ot_discount');
+    if (+w.discountAmount > 0) totals.preserved.push({ title: 'Discount:', class: 'ot_discount', value: -Math.abs(+w.discountAmount) });
+  }
+  if (w.taxOverride !== '' && w.taxOverride != null) totals.tax = Math.max(0, +w.taxOverride || 0);
+  totals.total = Math.round((totals.subtotal + totals.shipping + totals.tax +
+    totals.preserved.reduce((sum, t) => sum + (+t.value || 0), 0)) * 100) / 100;
   const statusOpts = normalizeOrderStatuses(state.orderStatuses.length ? state.orderStatuses : state.meta.order_statuses)
     .map(s => `<option value="${esc(s.id)}" ${String(s.id) === String(w.status_id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   host.innerHTML = `<div class="order-editor">
@@ -1157,7 +1733,7 @@ function renderOrderEditor() {
         placeholder="Model / SKU, name, manufacturer, barcode or ID"
         value="${esc(w.productQuery || '')}"></label>
       <label>Add product<select id="owProduct" style="width:380px"></select></label>
-      <label>Qty<input id="owQty" type="number" value="1" min="1" style="width:70px"></label>
+      <label>Qty<input id="owQty" type="number" value="1" min="0" step="any" style="width:70px"></label>
       <button id="owAdd">＋ Add product</button>
       <span id="owProductHint" class="muted"></span></div>
       <div id="owAttrs" class="addform"></div>`}
@@ -1180,7 +1756,23 @@ function renderOrderEditor() {
       <label style="flex:1">Comments<input id="owComments" value="${esc(w.comments)}" style="width:100%" ${readonly ? 'disabled' : ''}></label>
       ${w.mode === 'edit' ? '<label><input type="checkbox" id="owNotify"> Notify customer</label>' : ''}
     </div>
-    <p class="order-totals">Subtotal <b>${money(totals.subtotal)}</b> · Shipping <b>${money(totals.shipping)}</b> · Total <b>${money(totals.total)}</b></p>
+    <div class="addform">
+      <label>Coupon code<input id="owCouponCode" value="${esc(w.couponCode || '')}" ${readonly ? 'disabled' : ''}></label>
+      <label>Coupon $ off<input id="owCouponAmt" type="number" step="0.01" min="0" value="${esc(w.couponAmount ?? '')}" placeholder="keep" ${readonly ? 'disabled' : ''}></label>
+      <label>Discount $ off<input id="owDiscountAmt" type="number" step="0.01" min="0" value="${esc(w.discountAmount ?? '')}" placeholder="keep" ${readonly ? 'disabled' : ''}></label>
+      <label>Tax $ override<input id="owTaxOverride" type="number" step="0.01" min="0" value="${esc(w.taxOverride ?? '')}" placeholder="keep" ${readonly ? 'disabled' : ''}></label>
+      <label>Order email<input id="owOrderEmail" type="email" value="${esc(w.orderEmail || '')}" ${readonly ? 'disabled' : ''}></label>
+      <label>Order telephone<input id="owOrderPhone" value="${esc(w.orderTelephone || '')}" ${readonly ? 'disabled' : ''}></label>
+      <span class="hint">Blank coupon/discount/tax = keep the order's current rows; 0 removes that row. Other totals (gift certificate, store credit…) are preserved.</span>
+    </div>
+    ${['customer', 'delivery', 'billing'].map(kind => `
+    <h3>${kind === 'customer' ? 'Customer' : kind === 'delivery' ? 'Delivery' : 'Billing'} address</h3>
+    <div class="addform">
+      ${['name', 'company', 'street', 'suburb', 'city', 'postcode', 'state', 'country'].map(f => `
+      <label>${f[0].toUpperCase() + f.slice(1)}<input data-ow-addr="${kind}:${f}"
+        value="${esc((w.addresses && w.addresses[kind] && w.addresses[kind][f]) || '')}" ${readonly ? 'disabled' : ''}></label>`).join('')}
+    </div>`).join('')}
+    <p class="order-totals">Subtotal <b>${money(totals.subtotal)}</b> · Shipping <b>${money(totals.shipping)}</b>${totals.tax ? ` · Tax <b>${money(totals.tax)}</b>` : ''}${totals.preserved.map(t => ` · ${esc(String(t.title || t.class).replace(/:$/, ''))} <b>${money(t.value)}</b>`).join('')} · Total <b>${money(totals.total)}</b>${totals.preserved.length ? ' <span class="muted">(coupon/credit/discount rows are kept as-is on save)</span>' : ''}</p>
     ${w.detail && w.detail.history && w.detail.history.length ? `<h3>Status history</h3>` +
       simpleTable(w.detail.history) : ''}
     ${readonly ? '' : `<p><button id="owSave" class="primary">${w.mode === 'create' ? 'Create order' : 'Save order changes'}</button></p>`}
@@ -1200,6 +1792,27 @@ function renderOrderEditor() {
     w.payment = host.querySelector('#owPayment').value;
     w.status_id = host.querySelector('#owStatus').value;
     w.comments = host.querySelector('#owComments').value;
+    const grab = id => { const el = host.querySelector('#' + id); return el ? el.value : ''; };
+    w.couponCode = grab('owCouponCode');
+    w.couponAmount = grab('owCouponAmt');
+    w.discountAmount = grab('owDiscountAmt');
+    w.taxOverride = grab('owTaxOverride');
+    w.orderEmail = grab('owOrderEmail');
+    w.orderTelephone = grab('owOrderPhone');
+    host.querySelectorAll('[data-ow-addr]').forEach(inp => {
+      const [kind, f] = inp.dataset.owAddr.split(':');
+      if (!w.addresses) w.addresses = { customer: {}, delivery: {}, billing: {} };
+      if (!w.addresses[kind]) w.addresses[kind] = {};
+      w.addresses[kind][f] = inp.value;
+    });
+  };
+  const coreAdjust = () => {
+    const out = { addresses: w.addresses, coupon_code: w.couponCode,
+      email: w.orderEmail, telephone: w.orderTelephone };
+    if (w.couponAmount !== '' && w.couponAmount != null) out.coupon_amount = +w.couponAmount || 0;
+    if (w.discountAmount !== '' && w.discountAmount != null) out.discount_amount = +w.discountAmount || 0;
+    if (w.taxOverride !== '' && w.taxOverride != null) out.tax_override = +w.taxOverride || 0;
+    return out;
   };
   host.querySelectorAll('[data-ow]').forEach(inp => inp.addEventListener('change', () => {
     const ix = +inp.closest('tr').dataset.ix, f = inp.dataset.ow;
@@ -1213,7 +1826,7 @@ function renderOrderEditor() {
     }
     sync(); renderOrderEditor();
   }));
-  ['owShipCost'].forEach(id => { const el = host.querySelector('#' + id); if (el) el.addEventListener('change', () => { sync(); renderOrderEditor(); }); });
+  ['owShipCost', 'owCouponAmt', 'owDiscountAmt', 'owTaxOverride'].forEach(id => { const el = host.querySelector('#' + id); if (el) el.addEventListener('change', () => { sync(); renderOrderEditor(); }); });
   const prodSel = host.querySelector('#owProduct');
   const prodSearch = host.querySelector('#owProductSearch');
   const prodHint = host.querySelector('#owProductHint');
@@ -1314,13 +1927,8 @@ function renderOrderEditor() {
   if (save) save.onclick = async () => {
     sync();
     if (!w.items.length) return status('Add at least one product to the order.');
-    const items = w.items.map(i => ({ products_id: i.products_id, name: i.name, model: i.model,
-      qty: +i.qty || 1,
-      price: i.attrSelections && i.attrSelections.length
-        ? (i.base_price != null ? +i.base_price : +i.price || 0) : +i.price || 0,
-      attributes: i.attrSelections && i.attrSelections.length
-        ? i.attrSelections : (i.attributes || '') }));
-    const totals2 = orderItemsTotals(items, w.shippingCost);
+    const items = w.items.map(orderItemForSave);
+    const totals2 = orderItemsTotals(w.items, w.shippingCost, w.detail);
     try {
       if (w.mode === 'create') {
         const customer_id = host.querySelector('#owCustomer').value;
@@ -1348,7 +1956,8 @@ function renderOrderEditor() {
         const r = await api32('order_create', { method: 'POST', body: {
           ...(customer_id ? { customer_id: +customer_id } : { customer }),
           items, shipping: { title: w.shippingTitle, cost: w.shippingCost },
-          payment_method: w.payment, status: +w.status_id || w.status_id, comments: w.comments } });
+          payment_method: w.payment, status: +w.status_id || w.status_id, comments: w.comments,
+          ...coreAdjust() } });
         await refreshDataset('orders').catch(() => {});
         orderWork = null; renderAll(); saveCache();
         status(`Order created${r.id ? ` (#${r.id})` : ''} — ${money(totals2.total)}.`);
@@ -1363,12 +1972,15 @@ function renderOrderEditor() {
           orderWork = null; renderAll(); saveCache();
           return status(`Demo: order #${w.id} updated locally (${money(totals2.total)}).`);
         }
-        await api32('order_update', { method: 'POST', body: { id: w.id, items,
+        const r = await api32('order_update', { method: 'POST', body: { id: w.id, items,
           shipping: { title: w.shippingTitle, cost: w.shippingCost },
-          status: +w.status_id || w.status_id, comments: w.comments, notify } });
+          payment_method: w.payment,
+          status: +w.status_id || w.status_id, comments: w.comments, notify,
+          ...coreAdjust() } });
         await refreshDataset('orders').catch(() => {});
         orderWork = null; renderAll(); saveCache();
-        status(`Order #${w.id} saved (${money(totals2.total)}).`);
+        status(`Order #${w.id} saved (${money(r.total != null ? r.total : totals2.total)}).`
+          + (notify ? (r.notified ? ' Customer emailed.' : ` Notify email FAILED${r.notify_error ? ': ' + r.notify_error : ''}.`) : ''));
       }
     } catch (e) { status('Order save failed: ' + e.message); }
   };
@@ -1610,9 +2222,14 @@ function renderBackup() {
       if (state.demo) return status('Demo: the backup file would download from the store.');
       try {
         const r = await api32('tools_backup_download', { query: { file: btn.dataset.bkDl } });
-        const path = await window.zenx.saveFile({ defaultName: r.filename || btn.dataset.bkDl,
-          content: r.base64, encoding: 'base64' });
-        if (path) { recordFtpQueue({ file: r.filename || btn.dataset.bkDl, target: path, status: 'downloaded' }); status(`Backup downloaded to ${path}.`); }
+        // Plugin sends file/content_base64 (newer: filename/base64 too).
+        // Reading only filename/base64 saved an empty file.
+        const content = r.base64 || r.content_base64 || '';
+        if (!content) throw new Error('Store returned an empty backup download — nothing saved.');
+        const name = r.filename || r.file || btn.dataset.bkDl;
+        const path = await window.zenx.saveFile({ defaultName: name,
+          content, encoding: 'base64' });
+        if (path) { recordFtpQueue({ file: name, target: path, status: 'downloaded' }); status(`Backup downloaded to ${path}.`); }
       } catch (e) { status('Download failed: ' + e.message); }
     });
     host.querySelectorAll('[data-bk-restore]').forEach(btn => btn.onclick = async () => {
@@ -1641,7 +2258,7 @@ function renderBackup() {
       mount.querySelector('#bkStatus').textContent = 'Backing up…';
       const r = await api32('tools_backup', { method: 'POST', body: { scope } });
       mount.querySelector('#bkStatus').textContent = '';
-      status(`Backup created: ${r.file || 'done'}${r.size ? ` (${fmtBytes(r.size)})` : ''}.`);
+      status(`Backup created: ${r.file || r.filename || 'done'}${r.size ? ` (${fmtBytes(r.size)})` : ''}${r.table_count ? `, ${r.table_count} tables` : ''}.`);
       list();
     } catch (e) { mount.querySelector('#bkStatus').textContent = ''; status('Backup failed: ' + e.message); }
   };
@@ -1665,12 +2282,16 @@ async function renderAutobackup() {
   const body = mount.querySelector('#abBody');
   body.innerHTML = `<div class="addform">
       <label><input type="checkbox" id="abEnabled" ${cfg.enabled ? 'checked' : ''}> Enabled</label>
-      <label>Frequency<select id="abFreq">${['hourly', 'daily', 'weekly'].map(f =>
+      <label>Frequency<select id="abFreq">${['hourly', 'daily', 'weekly', 'monthly'].map(f =>
         `<option value="${f}" ${cfg.frequency === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
       <label>Keep last<input id="abKeep" type="number" min="1" max="100" value="${esc(cfg.keep || 7)}" style="width:80px"> backups</label>
-      <button id="abSave" class="primary">Save automated backup</button></div>
-    <p class="hint">The store runs the backup on its own schedule (server cron / Zen Cart scheduler).
-    If your host has no cron, backups run when the store is visited after the scheduled time.
+      <button id="abSave" class="primary">Save automated backup</button>
+      <button id="abRun">Run backup now</button></div>
+    <p class="hint">${cfg.last_run ? `Last automated backup: <b>${esc(cfg.last_run)}</b>. ` : 'No automated backup has run yet. '}
+    Automated backups run when something calls the store's backup runner on schedule —
+    a server cron job hitting <code>tools_autobackup_run</code> with your access token,
+    or a Scheduled Task in this app (Addons → Show Scheduled Tasks) while the app is open.
+    Saving these settings alone does not create a server cron job.
     Keep at least a few backups, and download one now and then (Tools → Database Backup/Restore).</p>`;
   body.querySelector('#abSave').onclick = async () => {
     const next = { enabled: body.querySelector('#abEnabled').checked,
@@ -1681,7 +2302,18 @@ async function renderAutobackup() {
     try {
       await api32('tools_autobackup', { method: 'POST', body: next });
       status('Automated backup settings saved on the store.');
+      renderAutobackup();
     } catch (e) { status('Save failed: ' + e.message); }
+  };
+  body.querySelector('#abRun').onclick = async () => {
+    if (!confirm('Run a full database backup on the store now?')) return;
+    if (state.demo) return status('Demo: a full backup would run on the store now.');
+    try {
+      const r = await api32('tools_autobackup_run', { method: 'POST', body: { force: true } });
+      status(r.ran ? `Backup created: ${r.file} (${fmtBytes(r.size)}).`
+        : `Backup did not run: ${r.skipped || 'not due'}.`);
+      renderAutobackup();
+    } catch (e) { status('Backup failed: ' + e.message); }
   };
 }
 function diagRows(d) {
@@ -1711,11 +2343,316 @@ function diagRows(d) {
   walk('', d);
   return rows;
 }
+// ---------- Tools: Image diagnostics (in Store Diagnostic) ----------
+// Summary tiles + paged table from the plugin's cached scan
+// (image_diagnostics). The scan itself is chunked server-side, so a
+// 55k-product store returns counts first and one page at a time.
+// Delete-selected sends only ticked unused files; the server re-checks
+// references at delete time and refuses anything referenced/shared.
+let imgDiag = null;
+function imgDiagReset() {
+  imgDiag = { ran: false, demo: null, summary: null, scannedAt: '', cached: false,
+    section: 'products', filter: 'all', q: '', limit: 50, offset: 0,
+    total: 0, items: [], selected: new Map(), busy: false, error: '' };
+}
+imgDiagReset();
+function imgDiagDemoData() {
+  return classifyImageDiagnostics({ products: state.products || [],
+    categories: state.categories || [], manufacturers: state.manufacturers || [],
+    files: state.imageDiagnosticsFiles || [] });
+}
+async function imgDiagFetch(rescan) {
+  if (state.demo) {
+    const d = imgDiagDemoData();
+    imgDiag.summary = d.summary;
+    imgDiag.scannedAt = new Date().toLocaleString() + ' (demo)';
+    imgDiag.cached = false;
+    let rows = d[imgDiag.section] || [];
+    if (imgDiag.filter !== 'all') rows = rows.filter(r => r.flag === imgDiag.filter);
+    if (imgDiag.q) {
+      const q = imgDiag.q.toLowerCase();
+      rows = rows.filter(r => [r.id, r.model, r.name, r.image]
+        .some(v => String(v ?? '').toLowerCase().includes(q)));
+    }
+    imgDiag.total = rows.length;
+    imgDiag.items = rows.slice(imgDiag.offset, imgDiag.offset + imgDiag.limit);
+    return;
+  }
+  const r = await api32('image_diagnostics', { query: {
+    section: imgDiag.section, filter: imgDiag.filter, limit: imgDiag.limit,
+    offset: imgDiag.offset, q: imgDiag.q, rescan: rescan ? 1 : 0 } });
+  imgDiag.summary = r.summary;
+  imgDiag.scannedAt = r.scanned_at + (r.cached ? ' (cached scan)' : '');
+  imgDiag.cached = !!r.cached;
+  imgDiag.total = r.total || 0;
+  imgDiag.items = r.items || [];
+}
+function imgDiagFlagPill(r) {
+  const map = { ok: ['on', 'ok'], missing: ['off', 'missing / broken'],
+    no_image: ['', 'no image'], unused: ['on', 'unused'],
+    external: ['', 'external URL'] };
+  const [cls, label] = map[r.flag] || ['', r.flag || ''];
+  return `<span class="pill ${cls}">${esc(label)}</span>`;
+}
+function renderImageDiagnostics(host) {
+  if (!host) return;
+  if (imgDiag.demo !== null && imgDiag.demo !== !!state.demo) imgDiagReset();
+  imgDiag.demo = !!state.demo;
+  const d = imgDiag;
+  const sel = imgDiagSelectionTotals(d.selected);
+  const sections = [['products', 'Products'], ['categories', 'Categories'],
+    ['manufacturers', 'Manufacturers'], ['unused', 'Unused files']];
+  let html = '<h2 class="section">🖼 Image diagnostics</h2>' +
+    '<p class="muted">Checks every product, category and manufacturer picture against the files ' +
+    'actually on the server, and lists image files nothing uses. The scan is read-only and ' +
+    'cached on the store — Rescan after big uploads or deletes.</p>' +
+    '<div class="toolbar">' +
+    `<button id="imgDiagRun" class="primary" ${d.busy ? 'disabled' : ''}>${d.busy ? '⏳ Scanning…' : '▶ Run image diagnostics'}</button>` +
+    `<button id="imgDiagRescan" ${d.busy || !d.ran ? 'disabled' : ''}>↻ Rescan</button>` +
+    `<button id="imgDiagClear" ${d.busy || !d.ran ? 'disabled' : ''}>🧹 Clear results</button>` +
+    (d.scannedAt ? `<span class="muted">Last scan: ${esc(d.scannedAt)}</span>` : '') +
+    '</div>';
+  if (d.error) html += `<div class="notice">${esc(d.error)}</div>`;
+  if (d.ran && d.summary) {
+    html += '<div class="cards">' + imgDiagTiles(d.summary).map(t =>
+      `<div class="card ${t.cls}"><div class="k">${esc(t.label)}</div>` +
+      `<div class="v">${esc(t.value)}</div><div class="sub">${esc(t.sub)}</div></div>`).join('') + '</div>';
+    html += '<div class="toolbar" role="tablist">' + sections.map(([id, label]) =>
+      `<button data-imgdiag-section="${id}" class="${d.section === id ? 'primary' : ''}">${label}</button>`).join('') +
+      `<label><input type="checkbox" id="imgDiagMissingOnly" ${d.filter === 'missing' ? 'checked' : ''}> ` +
+      '<span class="neg">Show missing / broken only</span></label>' +
+      `<label><input type="checkbox" id="imgDiagNoImageOnly" ${d.filter === 'no_image' ? 'checked' : ''}> No image only</label>` +
+      `<label><input type="checkbox" id="imgDiagUnusedOnly" ${d.section === 'unused' ? 'checked' : ''}> ` +
+      'Show unused files only</label>' +
+      `<input id="imgDiagQ" class="grow" placeholder="Search id, model, name or path…" value="${esc(d.q)}">` +
+      '<button id="imgDiagSearch">Search</button></div>';
+    const from = d.total === 0 ? 0 : d.offset + 1;
+    const to = Math.min(d.total, d.offset + d.items.length);
+    html += '<div class="toolbar">' +
+      `<span class="muted">${from.toLocaleString()}–${to.toLocaleString()} of ${d.total.toLocaleString()}</span>` +
+      `<button id="imgDiagPrev" ${d.offset <= 0 ? 'disabled' : ''}>‹ Prev</button>` +
+      `<button id="imgDiagNext" ${d.offset + d.limit >= d.total ? 'disabled' : ''}>Next ›</button>` +
+      `<label>Per page <select id="imgDiagLimit">${[25, 50, 100, 250, 500].map(n =>
+        `<option value="${n}" ${d.limit === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>` +
+      '<label>Export <select id="imgDiagFmt"><option value="csv">CSV</option>' +
+      '<option value="xlsx">Excel .xlsx</option></select></label>' +
+      '<button id="imgDiagExport">⬇ Export</button>' +
+      (d.section === 'unused'
+        ? `<button id="imgDiagDelete" class="danger" ${sel.count ? '' : 'disabled'}>` +
+          `🗑 Delete selected unused (${sel.count} · ${formatBytes(sel.bytes)})</button>` : '') +
+      '</div>';
+    if (!d.items.length) {
+      html += '<p class="muted">No rows match this filter.</p>';
+    } else {
+      const unusedSection = d.section === 'unused';
+      html += '<div class="gridwrap"><table><thead><tr>' +
+        (unusedSection ? '<th><input type="checkbox" id="imgDiagAll" title="Select all deletable on this page"></th>' : '') +
+        '<th>ID</th><th>Model</th><th>Name</th><th>Image path</th><th>Status</th>' +
+        '<th>Size</th><th>Extra</th><th></th></tr></thead><tbody>' +
+        d.items.map((r, i) => {
+          const extra = r.type === 'product' && r.additional_count
+            ? '+' + r.additional_count + ' additional'
+            : r.shared_count > 1 ? 'shared ×' + r.shared_count
+            : r.protected_reason === 'shared_filename' ? 'shared filename — kept'
+            : r.modified || '';
+          const actions = r.type === 'product'
+            ? `<button data-imgdiag-edit="${r.id}">Edit Product</button> ` +
+              `<button data-imgdiag-replace="${i}">Replace / upload…</button>`
+            : r.type === 'category' || r.type === 'manufacturer'
+              ? `<button data-imgdiag-goto="${r.type}">Edit</button>` : '';
+          return '<tr>' + (unusedSection
+            ? `<td><input type="checkbox" data-imgdiag-pick="${esc(r.image)}" ` +
+              `data-size="${r.size || 0}" ${d.selected.has(r.image) ? 'checked' : ''} ` +
+              `${r.deletable ? '' : 'disabled title="Shared filename — never deleted"'}></td>` : '') +
+            `<td>${r.id || ''}</td><td>${esc(r.model || '')}</td>` +
+            `<td class="name">${esc(r.name || '')}</td><td>${esc(r.image || '—')}</td>` +
+            `<td>${imgDiagFlagPill(r)}</td><td>${r.size ? formatBytes(r.size) : ''}</td>` +
+            `<td class="muted">${esc(extra)}</td><td>${actions}</td></tr>`;
+        }).join('') + '</tbody></table></div>';
+    }
+    if (d.section === 'unused') {
+      html += '<p class="muted">Tick unused files, then Delete selected. Nothing is deleted ' +
+        'without a tick, the store re-checks every file is still unreferenced before deleting, ' +
+        'shared filenames are never deleted, and deletions are audit-logged.</p>';
+    }
+  }
+  host.innerHTML = html;
+
+  const rerender = () => renderImageDiagnostics(host);
+  const load = async (rescan) => {
+    d.busy = true; d.error = ''; rerender();
+    try {
+      await imgDiagFetch(rescan);
+      d.ran = true;
+      status('Image diagnostics: ' + (d.summary.products_missing || 0) + ' missing/broken, ' +
+        (d.summary.products_no_image || 0) + ' with no image, ' +
+        (d.summary.unused_count || 0) + ' unused file(s) (' +
+        formatBytes(d.summary.unused_bytes) + ').');
+    } catch (e) {
+      d.error = 'Image diagnostics could not run: ' + e.message;
+      status(d.error);
+    }
+    d.busy = false; rerender();
+  };
+  host.querySelector('#imgDiagRun').onclick = () => load(false);
+  const rescanBtn = host.querySelector('#imgDiagRescan');
+  if (rescanBtn) rescanBtn.onclick = () => { d.offset = 0; d.selected.clear(); load(true); };
+  const clearBtn = host.querySelector('#imgDiagClear');
+  if (clearBtn) clearBtn.onclick = () => {
+    const demo = d.demo; imgDiagReset(); imgDiag.demo = demo; rerender();
+    status('Image diagnostics results cleared (the store keeps its cached scan — Run shows it again).');
+  };
+  if (!d.ran) return;
+  host.querySelectorAll('[data-imgdiag-section]').forEach(b => b.onclick = () => {
+    d.section = b.dataset.imgdiagSection;
+    if (d.section === 'unused') d.filter = 'all';
+    d.offset = 0; load(false);
+  });
+  const missingOnly = host.querySelector('#imgDiagMissingOnly');
+  if (missingOnly) missingOnly.onchange = () => {
+    d.filter = missingOnly.checked ? 'missing' : 'all';
+    if (missingOnly.checked && d.section === 'unused') d.section = 'products';
+    d.offset = 0; load(false);
+  };
+  const noImageOnly = host.querySelector('#imgDiagNoImageOnly');
+  if (noImageOnly) noImageOnly.onchange = () => {
+    d.filter = noImageOnly.checked ? 'no_image' : 'all';
+    if (noImageOnly.checked && d.section === 'unused') d.section = 'products';
+    d.offset = 0; load(false);
+  };
+  const unusedOnly = host.querySelector('#imgDiagUnusedOnly');
+  if (unusedOnly) unusedOnly.onchange = () => {
+    d.section = unusedOnly.checked ? 'unused' : 'products';
+    d.filter = 'all'; d.offset = 0; load(false);
+  };
+  const search = () => { d.q = host.querySelector('#imgDiagQ').value.trim(); d.offset = 0; load(false); };
+  host.querySelector('#imgDiagSearch').onclick = search;
+  host.querySelector('#imgDiagQ').onkeydown = e => { if (e.key === 'Enter') search(); };
+  host.querySelector('#imgDiagPrev').onclick = () => { d.offset = Math.max(0, d.offset - d.limit); load(false); };
+  host.querySelector('#imgDiagNext').onclick = () => { d.offset += d.limit; load(false); };
+  host.querySelector('#imgDiagLimit').onchange = e => { d.limit = +e.target.value; d.offset = 0; load(false); };
+  host.querySelector('#imgDiagExport').onclick = async () => {
+    const fmt = host.querySelector('#imgDiagFmt').value;
+    let rows = [];
+    if (state.demo) {
+      const all = imgDiagDemoData();
+      rows = all[d.section] || [];
+      if (d.filter !== 'all') rows = rows.filter(r => r.flag === d.filter);
+    } else {
+      // Page through the cached scan — never one giant payload.
+      status('Exporting image diagnostics — paging through the scan…');
+      for (let offset = 0; ; offset += 500) {
+        const r = await api32('image_diagnostics', { query: {
+          section: d.section, filter: d.filter, limit: 500, offset, q: d.q } });
+        rows = rows.concat(r.items || []);
+        if (rows.length >= (r.total || 0) || !(r.items || []).length) break;
+      }
+    }
+    await exportRows(imgDiagExportRows(rows),
+      ['type', 'id', 'model', 'name', 'status', 'image', 'flag', 'exists',
+       'size_bytes', 'additional_count', 'shared_count', 'modified', 'deletable'],
+      fmt, 'image-diagnostics-' + d.section, 'image_diagnostics');
+  };
+  host.querySelectorAll('[data-imgdiag-edit]').forEach(b => b.onclick = () => {
+    const id = b.dataset.imgdiagEdit;
+    if (!(state.products || []).some(p => String(p.id) === String(id))) {
+      return status('Product #' + id + ' is not pulled yet — Connect / Pull first, then Edit Product.');
+    }
+    switchTab('categories');
+    selectProduct(id);
+  });
+  host.querySelectorAll('[data-imgdiag-goto]').forEach(b => b.onclick = () =>
+    switchTab(b.dataset.imgdiagGoto === 'category' ? 'categories' : 'manufacturers'));
+  host.querySelectorAll('[data-imgdiag-replace]').forEach(b => b.onclick = async () => {
+    const row = d.items[+b.dataset.imgdiagReplace];
+    if (!row) return;
+    const before = row.image;
+    const uploaded = await uploadImageToProduct(
+      { id: row.id, model: row.model, name: row.name }, 'media');
+    if (!uploaded) return; // picker cancelled — nothing changed
+    // Show the new picture on this row right away (a WebP pick keeps
+    // its .webp name unless the convert-to-JPG setting is on).
+    row.image = uploaded.path;
+    if (row.flag === 'missing' || row.flag === 'no_image') row.flag = 'ok';
+    if (state.demo) {
+      const p = (state.products || []).find(x => String(x.id) === String(row.id));
+      if (p && p.image && p.image !== before
+          && !(state.imageDiagnosticsFiles || []).some(f => f.path === p.image)) {
+        state.imageDiagnosticsFiles = state.imageDiagnosticsFiles || [];
+        state.imageDiagnosticsFiles.push({ path: p.image, size: 0, modified: '' });
+      }
+      load(false);
+    } else {
+      rerender();
+      status('Picture uploaded for product #' + row.id + ' → images/' + uploaded.path +
+        (uploaded.convertedFromWebp ? ' (WebP converted to JPG)' : uploaded.convertedFromAvif ? ' (AVIF converted to JPG)' : '') +
+        (uploaded.markedChanged
+          ? ' — Push products is highlighted at the top; press it to save the product row.'
+          : ' — picture is live on the store.') +
+        ' Press Rescan to refresh the diagnostics counts.');
+    }
+  });
+  host.querySelectorAll('[data-imgdiag-pick]').forEach(cb => cb.onchange = () => {
+    if (cb.checked) d.selected.set(cb.dataset.imgdiagPick, +cb.dataset.size || 0);
+    else d.selected.delete(cb.dataset.imgdiagPick);
+    rerender();
+  });
+  const all = host.querySelector('#imgDiagAll');
+  if (all) all.onchange = () => {
+    for (const r of d.items) {
+      if (!r.deletable) continue;
+      if (all.checked) d.selected.set(r.image, r.size || 0);
+      else d.selected.delete(r.image);
+    }
+    rerender();
+  };
+  const delBtn = host.querySelector('#imgDiagDelete');
+  if (delBtn) delBtn.onclick = async () => {
+    const paths = [...d.selected.keys()];
+    const totals = imgDiagSelectionTotals(d.selected);
+    if (!paths.length) return;
+    if (!confirm('Delete ' + totals.count + ' unused image file(s) (' +
+        formatBytes(totals.bytes) + ') from the store?\n\n' +
+        'The store re-checks each file is still unreferenced before deleting; ' +
+        'anything referenced or shared is kept. This cannot be undone.')) return;
+    if (state.demo) {
+      state.imageDiagnosticsFiles = (state.imageDiagnosticsFiles || [])
+        .filter(f => !d.selected.has(f.path));
+      d.selected.clear();
+      status('Demo: ' + totals.count + ' unused file(s) removed locally.');
+      return load(false);
+    }
+    d.busy = true; rerender();
+    let deleted = 0, refused = [], deleteMsg = '';
+    try {
+      for (let i = 0; i < paths.length; i += 200) {
+        const r = await api32('image_diagnostics_delete', { method: 'POST',
+          body: { paths: paths.slice(i, i + 200), confirm: 'DELETE_UNUSED_IMAGES' } });
+        deleted += r.deleted_count || 0;
+        refused = refused.concat(r.refused || []);
+        if (r.summary) d.summary = r.summary;
+      }
+      d.selected.clear();
+      deleteMsg = 'Deleted ' + deleted + ' unused image(s)' +
+        (refused.length ? '; kept ' + refused.length + ' (' +
+          refused.map(x => x.path + ': ' + x.reason).join(', ') + ')' : '') + '.';
+    } catch (e) {
+      d.error = 'Delete failed: ' + e.message;
+      status(d.error);
+    }
+    d.busy = false;
+    await load(false);
+    if (deleteMsg) status(deleteMsg);
+  };
+}
+
 async function renderDiagnostics() {
   const mount = $('#tab-diagnostics');
   mount.innerHTML = viewHead('Store Diagnostic', 'Versions, sizes and writability checks from the store.') +
     '<div class="toolbar"><button id="dgRefresh">↻ Run diagnostic</button> <span id="dgWhen" class="muted"></span></div>' +
-    '<div id="dgBody"><p class="muted">Loading…</p></div>';
+    '<div id="dgBody"><p class="muted">Loading…</p></div>' +
+    '<div id="imgDiagBody"></div>';
+  renderImageDiagnostics(mount.querySelector('#imgDiagBody'));
   let running = false;
   const run = async () => {
     if (running) return;
@@ -1817,7 +2754,14 @@ async function renderRawEditor() {
   const mount = $('#tab-raweditor');
   mount.innerHTML = viewHead('Raw Table Editor', 'Edit store database tables directly. Powerful and unforgiving — back up first (Tools → Database Backup/Restore). Masked/sensitive cells are read-only.') +
     '<div class="toolbar"><label>Table <select id="rawTable"></select></label>' +
-    '<button id="rawLoad" class="primary">Load table</button><span class="muted" id="rawInfo"></span></div>' +
+    '<button id="rawLoad" class="primary">Load table</button>' +
+    '<label>Page size <select id="rawPageSize"><option>50</option><option selected>200</option><option>500</option></select></label>' +
+    '<button id="rawPrev">← Prev</button><button id="rawNext">Next →</button>' +
+    '<span class="muted" id="rawInfo"></span></div>' +
+    '<div class="toolbar"><button id="rawInsert">＋ Insert row…</button>' +
+    '<button id="rawDdlToggle">Schema (DDL)…</button>' +
+    '<span class="hint">Insert/delete/DDL ask for typed confirmation and are audit-logged. Back up first.</span></div>' +
+    '<div id="rawDdl" hidden></div>' +
     '<div id="rawBody"><p class="muted">Pick a table and press Load table.</p></div>';
   const sel = mount.querySelector('#rawTable');
   let tables = [];
@@ -1826,27 +2770,37 @@ async function renderRawEditor() {
     try { tables = (await api32('raw_tables')).items || []; }
     catch (e) { mount.querySelector('#rawBody').innerHTML = `<div class="notice">${esc(e.message)}</div>`; return; }
   }
-  sel.innerHTML = tables.map(t => `<option value="${esc(t.table)}">${esc(t.table)} (${esc(t.rows)} rows)</option>`).join('');
-  if (rawState.table && tables.some(t => t.table === rawState.table)) sel.value = rawState.table;
-  mount.querySelector('#rawLoad').onclick = async () => {
+  sel.innerHTML = tables.map(t => { const n = t.table || t.name; return `<option value="${esc(n)}">${esc(n)} (${esc(t.rows)} rows)</option>`; }).join('');
+  if (rawState.table && tables.some(t => (t.table || t.name) === rawState.table)) sel.value = rawState.table;
+  let rawOffset = 0;
+  const loadRaw = async () => {
     const table = sel.value;
     const body = mount.querySelector('#rawBody');
+    const pageSize = parseInt(mount.querySelector('#rawPageSize').value, 10) || 200;
     try {
       let data;
       if (state.demo) {
         data = (state.rawTableData || {})[table] ||
-          { columns: ['id', 'name'], pk: 'id', rows: [{ id: 1, name: 'Demo row' }] };
-      } else data = await api32('raw_table', { query: { table, limit: 200, offset: 0 } });
-      rawState = { table, columns: data.columns || [], rows: data.rows || [], pk: data.pk || (data.columns || [])[0] || 'id' };
+          { columns: ['id', 'name'], pk: 'id', rows: [{ id: 1, name: 'Demo row' }], total: 1 };
+        data = { ...data, rows: (data.rows || []).slice(rawOffset, rawOffset + pageSize),
+          total: data.total ?? (data.rows || []).length };
+      } else data = await api32('raw_table', { query: { table, limit: pageSize, offset: rawOffset } });
+      // Plugin returns column objects {name,type,key,...}; demo strings.
+      const colNames = (data.columns || []).map(c => typeof c === 'string' ? c : c.name);
+      const pkCol = (data.columns || []).find(c => typeof c === 'object' && c.key === 'PRI');
+      rawState = { table, columns: colNames, rows: data.rows || data.items || [],
+        total: data.total ?? (data.rows || []).length, offset: rawOffset, pageSize,
+        pk: data.pk || (pkCol && pkCol.name) || colNames[0] || 'id' };
       mount.querySelector('#rawInfo').textContent =
-        `${rawState.rows.length} row(s) shown · primary key: ${rawState.pk}`;
+        `rows ${rawState.total ? rawOffset + 1 : 0}–${rawOffset + rawState.rows.length} of ${rawState.total} · primary key: ${rawState.pk}`;
       body.innerHTML = '<div class="gridwrap"><table><thead><tr>' +
         rawState.columns.map(c => `<th>${esc(c)}</th>`).join('') + '<th></th></tr></thead><tbody>' +
         rawState.rows.map((r, ix) => `<tr data-ix="${ix}">` + rawState.columns.map(c => {
           const masked = isSensitiveKey(c) || r[c] === '••••••••';
           if (masked || c === rawState.pk) return `<td>${masked ? '••••••••' : esc(r[c] ?? '')}</td>`;
           return `<td><input data-raw-f="${esc(c)}" value="${esc(r[c] ?? '')}"></td>`;
-        }).join('') + `<td><button data-raw-save="${ix}">Save row</button></td></tr>`).join('') +
+        }).join('') + `<td><button data-raw-save="${ix}">Save row</button>
+          <button class="danger" data-raw-del="${ix}">Delete</button></td></tr>`).join('') +
         '</tbody></table></div>';
       body.querySelectorAll('[data-raw-save]').forEach(btn => btn.onclick = async () => {
         const ix = +btn.dataset.rawSave;
@@ -1862,53 +2816,412 @@ async function renderRawEditor() {
         if (state.demo) { Object.assign(row, fields); return status('Demo: raw row updated locally.'); }
         try {
           await api32('raw_update', { method: 'POST',
-            body: { table, pk: row[rawState.pk], fields, confirm: 'WRITE' } });
+            body: { table, pk: { [rawState.pk]: row[rawState.pk] }, fields, confirm: 'WRITE' } });
           Object.assign(row, fields);
           status(`Row ${rawState.pk}=${row[rawState.pk]} written to ${table}.`);
         } catch (e) { status('Raw write failed: ' + e.message); }
       });
+      body.querySelectorAll('[data-raw-del]').forEach(btn => btn.onclick = async () => {
+        const row = rawState.rows[+btn.dataset.rawDel];
+        const typed = prompt(`Delete row ${rawState.pk}=${row[rawState.pk]} from “${table}” permanently?\nType DELETE_ROW to confirm:`);
+        if (typed !== 'DELETE_ROW') return status('Raw delete cancelled.');
+        if (state.demo) {
+          rawState.rows.splice(+btn.dataset.rawDel, 1);
+          btn.closest('tr').remove();
+          return status('Demo: row deleted locally.');
+        }
+        try {
+          await api32('raw_delete', { method: 'POST',
+            body: { table, pk: { [rawState.pk]: row[rawState.pk] }, confirm: 'DELETE_ROW' } });
+          status('Row deleted from ' + table + '.');
+          loadRaw();
+        } catch (e) { status('Raw delete failed: ' + e.message); }
+      });
     } catch (e) { body.innerHTML = `<div class="notice">${esc(e.message)}</div>`; }
   };
+  mount.querySelector('#rawLoad').onclick = () => { rawOffset = 0; loadRaw(); };
+  mount.querySelector('#rawPrev').onclick = () => {
+    rawOffset = Math.max(0, rawOffset - (parseInt(mount.querySelector('#rawPageSize').value, 10) || 200));
+    loadRaw();
+  };
+  mount.querySelector('#rawNext').onclick = () => {
+    rawOffset += parseInt(mount.querySelector('#rawPageSize').value, 10) || 200;
+    loadRaw();
+  };
+  mount.querySelector('#rawInsert').onclick = async () => {
+    const table = sel.value;
+    if (!rawState.columns || rawState.table !== table)
+      return status('Load the table first so its columns are known.');
+    const values = {};
+    for (const col of rawState.columns) {
+      if (col === rawState.pk || isSensitiveKey(col)) continue;
+      const v = prompt(`Insert into ${table} — value for ${col} (blank = default/skip):`, '');
+      if (v === null) return status('Insert cancelled.');
+      if (v !== '') values[col] = v;
+    }
+    if (!Object.keys(values).length) return status('Nothing to insert.');
+    if (!confirm(`Insert a row into ${table}?\n${JSON.stringify(values)}`)) return;
+    if (state.demo) return status('Demo: row would be inserted into ' + table + '.');
+    try {
+      const r = await api32('raw_insert', { method: 'POST', body: { table, values } });
+      status(`Inserted into ${table}${r.id ? ' (id ' + r.id + ')' : ''}.`);
+      loadRaw();
+    } catch (e) { status('Raw insert failed: ' + e.message); }
+  };
+  mount.querySelector('#rawDdlToggle').onclick = () => {
+    const host = mount.querySelector('#rawDdl');
+    host.hidden = !host.hidden;
+    if (host.hidden || host.dataset.built) return;
+    host.dataset.built = '1';
+    host.innerHTML = `<div class="addform">
+      <label>Operation<select id="ddlOp">
+        <option value="add_column">Add column</option>
+        <option value="drop_column">Drop column</option>
+        <option value="rename_column">Rename column</option>
+        <option value="add_index">Add index</option>
+        <option value="rename_table">Rename table</option></select></label>
+      <label>Column<input id="ddlColumn"></label>
+      <label>New name<input id="ddlNew"></label>
+      <label>Type<select id="ddlType">${['varchar(255)', 'varchar(64)', 'text', 'int',
+        'bigint', 'decimal(15,4)', 'float', 'tinyint', 'datetime', 'date']
+        .map(t => `<option>${t}</option>`).join('')}</select></label>
+      <label><input type="checkbox" id="ddlNullable" checked> Nullable</label>
+      <label><input type="checkbox" id="ddlUnique"> Unique index</label>
+      <button id="ddlRun" class="danger">Run DDL…</button>
+      <span class="hint">Structured DDL only (no free-form SQL), typed DDL confirmation, audit-logged. Primary keys and Store Manager tables are protected.</span></div>`;
+    host.querySelector('#ddlRun').onclick = async () => {
+      const op = host.querySelector('#ddlOp').value;
+      const table = sel.value;
+      const typed = prompt(`Schema change on “${table}” (${op}). Back up first!\nType DDL to confirm:`);
+      if (typed !== 'DDL') return status('DDL cancelled — type DDL exactly.');
+      const body = { op, table, confirm: 'DDL',
+        column: host.querySelector('#ddlColumn').value.trim(),
+        new_column: host.querySelector('#ddlNew').value.trim(),
+        new_table: host.querySelector('#ddlNew').value.trim(),
+        type: host.querySelector('#ddlType').value,
+        nullable: host.querySelector('#ddlNullable').checked,
+        unique: host.querySelector('#ddlUnique').checked,
+        columns: host.querySelector('#ddlColumn').value.split(',').map(x => x.trim()).filter(Boolean) };
+      if (state.demo) return status('Demo: DDL would run on the store. Nothing changed.');
+      try {
+        const r = await api32('raw_ddl', { method: 'POST', body });
+        status('DDL done: ' + r.sql);
+        renderRawEditor();
+      } catch (e) { status('DDL failed: ' + e.message); }
+    };
+  };
 }
+// ---------- Tools: Visual Query Builder + Custom SQL + MySQL help ----------
+// Schema cache shared by the builder and editor autocomplete; filled from
+// the token bridge (raw_tables / table_columns) or demo data. Read-only
+// by default: builder SQL is a single SELECT and still runs through the
+// guarded custom_sql action.
+const sqlSchema = { tables: [], columnsByTable: {} };
+let sqlLastResult = { rows: [], columns: [] };
+const DEMO_TABLE_COLUMNS = {
+  products: ['products_id', 'products_model', 'products_price', 'products_quantity',
+    'products_status', 'products_image', 'manufacturers_id', 'products_date_added'],
+  categories: ['categories_id', 'parent_id', 'categories_status', 'sort_order'],
+  customers: ['customers_id', 'customers_firstname', 'customers_lastname',
+    'customers_email_address', 'customers_telephone'],
+  orders: ['orders_id', 'customers_id', 'customers_name', 'date_purchased',
+    'orders_status', 'order_total', 'payment_method'],
+  configuration: ['configuration_id', 'configuration_title', 'configuration_key',
+    'configuration_value', 'configuration_group_id'],
+  manufacturers: ['manufacturers_id', 'manufacturers_name', 'manufacturers_image']
+};
+async function loadSqlTables() {
+  if (sqlSchema.tables.length) return sqlSchema.tables;
+  let items = [];
+  if (state.demo) items = state.rawTables || [];
+  else items = (await api32('raw_tables')).items || [];
+  sqlSchema.tables = items.map(t => t.table || t.name).filter(Boolean);
+  return sqlSchema.tables;
+}
+async function loadSqlColumns(table) {
+  if (sqlSchema.columnsByTable[table]) return sqlSchema.columnsByTable[table];
+  let cols = [];
+  if (state.demo) {
+    const d = (state.rawTableData || {})[table];
+    cols = (d && d.columns) || DEMO_TABLE_COLUMNS[table] || [];
+    cols = cols.map(c => typeof c === 'string' ? { name: c, type: '' } : c);
+  } else {
+    try {
+      const r = await api32('table_columns', { query: { table } });
+      cols = r.columns || [];
+    } catch (e) {
+      // Older plugin: fall back to raw_table's column list.
+      const r = await api32('raw_table', { query: { table, limit: 1, offset: 0 } });
+      cols = (r.columns || []).map(c => typeof c === 'string' ? { name: c, type: '' } : c);
+    }
+  }
+  sqlSchema.columnsByTable[table] = cols;
+  return cols;
+}
+const MYSQL_HELP = [
+  ['Count rows', 'SELECT COUNT(*) AS total FROM products'],
+  ['Active products, newest first', 'SELECT products_id, products_model, products_price FROM products WHERE products_status = 1 ORDER BY products_date_added DESC LIMIT 50'],
+  ['Products with no image', "SELECT products_id, products_model FROM products WHERE products_image IS NULL OR products_image = '' LIMIT 100"],
+  ['Orders this month', 'SELECT COUNT(*) AS orders, SUM(order_total) AS sales FROM orders WHERE date_purchased >= DATE_FORMAT(NOW(), \'%Y-%m-01\')'],
+  ['Top models by quantity sold', 'SELECT products_model, SUM(products_quantity) AS sold FROM orders_products GROUP BY products_model ORDER BY sold DESC LIMIT 25'],
+  ['Find a setting', "SELECT configuration_key, configuration_value FROM configuration WHERE configuration_key LIKE '%SHIPPING%'"],
+  ['Describe a table', 'DESCRIBE products'],
+  ['Show tables', 'SHOW TABLES'],
+  ['Explain a query (why is it slow?)', 'EXPLAIN SELECT * FROM products WHERE products_model = \'EXAMPLE\'']
+];
 function renderCustomSql() {
   const mount = $('#tab-customsql');
-  mount.innerHTML = viewHead('Custom SQL', 'Run SQL against the store database. Read-only by default; writes need the checkbox and a typed confirmation. Back up first.') + `
+  mount.innerHTML = viewHead('Custom SQL & Visual Query Builder',
+    'Build a query visually or write SQL. Read-only by default; writes need the checkbox and a typed confirmation. Back up first.');
+  const panes = subTabs(mount, [['vqb', 'Visual Query Builder'],
+    ['editor', 'SQL Editor'], ['help', 'MySQL Help']]);
+
+  // ---- SQL editor pane (built first so the builder can hand SQL to it) ----
+  panes.editor.innerHTML = `
   <textarea id="sqlText" class="code" spellcheck="false" placeholder="SELECT products_id, products_model FROM products LIMIT 20"></textarea>
+  <div id="sqlSuggest" class="sql-suggest"></div>
   <div class="toolbar">
     <label><input type="checkbox" id="sqlWrite"> Allow write statements (INSERT / UPDATE / DELETE …)</label>
+    <button id="sqlFormat">Format SQL</button>
     <button id="sqlRun" class="primary">Run SQL</button>
-    <span class="hint">DROP / TRUNCATE ask you to type WRITE-DESTROY.</span>
+    <button id="sqlExport">Export results CSV</button>
+    <label>Saved SQL<select id="sqlSaved"><option value="">— saved queries —</option></select></label>
+    <button id="sqlLoadSaved">Load</button>
+    <label>Save as<input id="sqlSaveName" placeholder="Low stock check"></label>
+    <button id="sqlSave">Save query</button>
+    <button id="sqlDeleteSaved" class="danger">Delete saved</button>
+    <span class="hint">DROP / TRUNCATE ask you to type WRITE-DESTROY. Start typing for autocomplete (tables load from the store).</span>
   </div>
   <div id="sqlResult"></div>`;
-  mount.querySelector('#sqlRun').onclick = async () => {
-    const sql = mount.querySelector('#sqlText').value.trim();
-    const result = mount.querySelector('#sqlResult');
-    if (!sql) return status('Type a SQL statement first.');
+  const sqlText = panes.editor.querySelector('#sqlText');
+  const suggestBox = panes.editor.querySelector('#sqlSuggest');
+  loadSqlTables().catch(() => {});
+  sqlText.addEventListener('input', () => {
+    const { prefix, suggestions } = sqlAutocomplete(sqlText.value,
+      sqlText.selectionStart, sqlSchema);
+    suggestBox.innerHTML = suggestions.map(s =>
+      `<button type="button" data-suggest="${esc(s)}">${esc(s)}</button>`).join('');
+    suggestBox.querySelectorAll('[data-suggest]').forEach(b => b.onclick = () => {
+      const pos = sqlText.selectionStart;
+      sqlText.value = sqlText.value.slice(0, pos - prefix.length) + b.dataset.suggest +
+        sqlText.value.slice(pos);
+      const np = pos - prefix.length + b.dataset.suggest.length;
+      sqlText.focus(); sqlText.setSelectionRange(np, np);
+      suggestBox.innerHTML = '';
+      // Picking a table loads its columns for field autocomplete.
+      if (sqlSchema.tables.includes(b.dataset.suggest))
+        loadSqlColumns(b.dataset.suggest).catch(() => {});
+    });
+  });
+  panes.editor.querySelector('#sqlFormat').onclick = () => {
+    if (!sqlText.value.trim()) return status('Type a SQL statement first.');
+    sqlText.value = formatSql(sqlText.value);
+    status('SQL formatted (meaning unchanged).');
+  };
+  const runSql = async (sql, resultEl) => {
     const kind = sqlKind(sql);
-    const write = mount.querySelector('#sqlWrite').checked;
+    const write = panes.editor.querySelector('#sqlWrite').checked;
     if (kind !== 'read' && !write)
       return status('That is a write statement — tick “Allow write statements” first, or run a SELECT.');
     if (kind === 'write' || kind === 'destroy') {
       const need = kind === 'destroy' ? 'WRITE-DESTROY' : 'WRITE';
       const typed = prompt(`This ${kind === 'destroy' ? 'DESTROYS data (DROP/TRUNCATE)' : 'writes to the store database'}:\n${sql.slice(0, 300)}\n\nType ${need} to confirm:`);
       if (typed !== need) return status(`SQL cancelled — you must type ${need} exactly.`);
-      if (state.demo) { result.innerHTML = '<div class="notice">Demo: the statement would run on the store. Nothing changed.</div>'; return; }
+      if (state.demo) { resultEl.innerHTML = '<div class="notice">Demo: the statement would run on the store. Nothing changed.</div>'; return; }
       try {
         const r = await api32('custom_sql', { method: 'POST', body: { sql, write: true, confirm: need } });
-        result.innerHTML = `<div class="notice">Done — ${esc(r.affected ?? 0)} row(s) affected.</div>`;
-      } catch (e) { result.innerHTML = `<div class="notice">${esc(e.message)}</div>`; }
+        resultEl.innerHTML = `<div class="notice">Done — ${esc(r.affected ?? 0)} row(s) affected.</div>`;
+      } catch (e) { resultEl.innerHTML = `<div class="notice">${esc(e.message)}</div>`; }
       return;
     }
     if (state.demo) {
-      result.innerHTML = '<p class="muted">Demo result:</p>' + simpleTable(
+      resultEl.innerHTML = '<p class="muted">Demo result:</p>' + simpleTable(
         state.products.slice(0, 5).map(p => ({ products_id: p.id, products_model: p.model, products_price: p.price })));
       return;
     }
     try {
       const r = await api32('custom_sql', { method: 'POST', body: { sql, write: false } });
-      result.innerHTML = `<p class="muted">${(r.rows || []).length} row(s)</p>` + simpleTable(r.rows || [], r.columns);
-    } catch (e) { result.innerHTML = `<div class="notice">${esc(e.message)}</div>`; }
+      sqlLastResult = { rows: r.rows || [], columns: r.columns || [] };
+      resultEl.innerHTML = `<p class="muted">${(r.rows || []).length} row(s)${r.truncated ? ' (truncated at 500)' : ''}</p>` +
+        simpleTable(r.rows || [], r.columns);
+    } catch (e) { resultEl.innerHTML = `<div class="notice">${esc(e.message)}</div>`; }
   };
+  panes.editor.querySelector('#sqlRun').onclick = () => {
+    const sql = sqlText.value.trim();
+    if (!sql) return status('Type a SQL statement first.');
+    runSql(sql, panes.editor.querySelector('#sqlResult'));
+  };
+  const refreshSavedSql = () => {
+    const list = lsGet('zenx-saved-sql-v1', []);
+    panes.editor.querySelector('#sqlSaved').innerHTML =
+      '<option value="">— saved queries —</option>' +
+      list.map((q, i) => `<option value="${i}">${esc(q.name)}</option>`).join('');
+  };
+  refreshSavedSql();
+  panes.editor.querySelector('#sqlSave').onclick = () => {
+    const name = panes.editor.querySelector('#sqlSaveName').value.trim();
+    const sql = sqlText.value.trim();
+    if (!name || !sql) return status('Name the query and type the SQL first.');
+    const list = lsGet('zenx-saved-sql-v1', [])
+      .filter(q => q.name.toLowerCase() !== name.toLowerCase());
+    list.push({ name, sql });
+    lsSet('zenx-saved-sql-v1', list);
+    refreshSavedSql();
+    status(`SQL query “${name}” saved to the library.`);
+  };
+  panes.editor.querySelector('#sqlLoadSaved').onclick = () => {
+    const q = lsGet('zenx-saved-sql-v1', [])[+panes.editor.querySelector('#sqlSaved').value];
+    if (!q) return status('Pick a saved query first.');
+    sqlText.value = q.sql;
+    status(`Loaded “${q.name}” — review, then Run SQL.`);
+  };
+  panes.editor.querySelector('#sqlDeleteSaved').onclick = () => {
+    const list = lsGet('zenx-saved-sql-v1', []);
+    const i = +panes.editor.querySelector('#sqlSaved').value;
+    if (!list[i]) return status('Pick a saved query first.');
+    list.splice(i, 1);
+    lsSet('zenx-saved-sql-v1', list);
+    refreshSavedSql();
+  };
+  panes.editor.querySelector('#sqlExport').onclick = () => {
+    if (!sqlLastResult.rows.length) return status('Run a SELECT first, then export its results.');
+    exportRows(sqlLastResult.rows,
+      sqlLastResult.columns.length ? sqlLastResult.columns : Object.keys(sqlLastResult.rows[0]),
+      'csv', 'zenx-sql-results', 'sql');
+  };
+
+  // ---- Visual Query Builder pane ----
+  panes.vqb.innerHTML = `
+  <div class="toolbar">
+    <label>Table <select id="vqbTable"><option value="">Loading tables…</option></select></label>
+    <button id="vqbLoadFields" class="primary">Load fields</button>
+    <label><input type="checkbox" id="vqbDistinct"> DISTINCT</label>
+    <span class="muted" id="vqbInfo"></span>
+  </div>
+  <div id="vqbFields"><p class="muted">Pick a table and press Load fields. Tick the fields to show (none ticked = all fields).</p></div>
+  <h3 class="vqb-h">Where (filters)</h3>
+  <div id="vqbWhere"></div>
+  <div class="toolbar"><button id="vqbAddWhere">＋ Add filter</button></div>
+  <div class="toolbar">
+    <label>Order by <select id="vqbOrder"><option value="">(none)</option></select></label>
+    <select id="vqbDir"><option>ASC</option><option>DESC</option></select>
+    <label>Limit <input id="vqbLimit" type="number" min="1" max="500" value="100" style="width:80px"></label>
+    <label>Offset <input id="vqbOffset" type="number" min="0" value="0" style="width:80px"></label>
+  </div>
+  <h3 class="vqb-h">Generated SQL (read-only SELECT)</h3>
+  <pre id="vqbSql" class="code-preview">Pick a table to start.</pre>
+  <div class="toolbar">
+    <button id="vqbRun" class="primary">Run query</button>
+    <button id="vqbToEditor">Copy to SQL Editor</button>
+    <span class="hint">Runs read-only through the same guarded bridge as Custom SQL. Secret-named columns come back masked.</span>
+  </div>
+  <div id="vqbResult"></div>`;
+  const vq = id => panes.vqb.querySelector(id);
+  let vqbColumns = [];
+  const fieldOptions = sel => '<option value="">(pick field)</option>' +
+    vqbColumns.map(c => `<option value="${esc(c.name)}" ${c.name === sel ? 'selected' : ''}>${esc(c.name)}${c.type ? ' · ' + esc(c.type) : ''}</option>`).join('');
+  const refreshVqbSql = () => {
+    try {
+      const spec = {
+        table: vq('#vqbTable').value,
+        distinct: vq('#vqbDistinct').checked,
+        fields: [...panes.vqb.querySelectorAll('[data-vqb-field]:checked')].map(c => c.dataset.vqbField),
+        where: [...panes.vqb.querySelectorAll('.vqb-where-row')].map(row => ({
+          join: row.querySelector('[data-w-join]').value,
+          field: row.querySelector('[data-w-field]').value,
+          op: row.querySelector('[data-w-op]').value,
+          value: row.querySelector('[data-w-value]').value
+        })).filter(w => w.field),
+        orderBy: vq('#vqbOrder').value, orderDir: vq('#vqbDir').value,
+        limit: vq('#vqbLimit').value, offset: vq('#vqbOffset').value
+      };
+      vq('#vqbSql').textContent = spec.table ? buildVisualQuery(spec) : 'Pick a table to start.';
+      vq('#vqbSql').dataset.error = '';
+    } catch (e) {
+      vq('#vqbSql').textContent = '⚠ ' + e.message;
+      vq('#vqbSql').dataset.error = '1';
+    }
+  };
+  const addWhereRow = () => {
+    const row = document.createElement('div');
+    row.className = 'toolbar vqb-where-row';
+    row.innerHTML = `
+      <select data-w-join><option>AND</option><option>OR</option></select>
+      <select data-w-field>${fieldOptions('')}</select>
+      <select data-w-op>${VQB_OPS.map(op => `<option>${esc(op)}</option>`).join('')}</select>
+      <input data-w-value placeholder="value (IN: a, b, c · BETWEEN: 10 and 50)" style="flex:1;min-width:180px">
+      <button type="button" data-w-remove class="danger">Remove</button>`;
+    row.querySelector('[data-w-remove]').onclick = () => { row.remove(); refreshVqbSql(); };
+    row.querySelectorAll('select,input').forEach(el =>
+      el.addEventListener('input', refreshVqbSql));
+    vq('#vqbWhere').appendChild(row);
+    refreshVqbSql();
+  };
+  vq('#vqbAddWhere').onclick = addWhereRow;
+  ['#vqbDistinct', '#vqbOrder', '#vqbDir', '#vqbLimit', '#vqbOffset'].forEach(id =>
+    vq(id).addEventListener('input', refreshVqbSql));
+  vq('#vqbLoadFields').onclick = async () => {
+    const table = vq('#vqbTable').value;
+    if (!table) return status('Pick a table first.');
+    try {
+      vqbColumns = await loadSqlColumns(table);
+      vq('#vqbInfo').textContent = `${table}: ${vqbColumns.length} field(s)`;
+      vq('#vqbFields').innerHTML =
+        '<div class="toolbar"><button id="vqbAllFields">Tick all</button>' +
+        '<button id="vqbNoFields">Tick none (= all)</button></div>' +
+        '<div class="vqb-field-grid">' + vqbColumns.map(c =>
+          `<label><input type="checkbox" data-vqb-field="${esc(c.name)}"> ${esc(c.name)}` +
+          `${c.type ? ` <small class="muted">${esc(c.type)}</small>` : ''}` +
+          `${c.secret ? ' <small class="muted">(masked)</small>' : ''}</label>`).join('') + '</div>';
+      panes.vqb.querySelectorAll('[data-vqb-field]').forEach(c =>
+        c.addEventListener('change', refreshVqbSql));
+      vq('#vqbAllFields').onclick = () => {
+        panes.vqb.querySelectorAll('[data-vqb-field]').forEach(c => c.checked = true);
+        refreshVqbSql();
+      };
+      vq('#vqbNoFields').onclick = () => {
+        panes.vqb.querySelectorAll('[data-vqb-field]').forEach(c => c.checked = false);
+        refreshVqbSql();
+      };
+      vq('#vqbOrder').innerHTML = '<option value="">(none)</option>' +
+        vqbColumns.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+      panes.vqb.querySelectorAll('[data-w-field]').forEach(sel => {
+        const keep = sel.value; sel.innerHTML = fieldOptions(keep);
+      });
+      refreshVqbSql();
+    } catch (e) { status('Could not load fields: ' + e.message); }
+  };
+  vq('#vqbRun').onclick = () => {
+    refreshVqbSql();
+    if (vq('#vqbSql').dataset.error) return status('Fix the query first: ' + vq('#vqbSql').textContent);
+    runSql(vq('#vqbSql').textContent, vq('#vqbResult'));
+  };
+  vq('#vqbToEditor').onclick = () => {
+    refreshVqbSql();
+    if (vq('#vqbSql').dataset.error) return status('Fix the query first.');
+    sqlText.value = vq('#vqbSql').textContent;
+    mount.querySelectorAll('.subtabs button')[1].click();
+    status('Query copied to the SQL Editor — review it, then Run SQL.');
+  };
+  loadSqlTables().then(tables => {
+    vq('#vqbTable').innerHTML = tables.length
+      ? tables.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('')
+      : '<option value="">No tables — connect &amp; pull, or load Demo</option>';
+    if (tables.includes('products')) vq('#vqbTable').value = 'products';
+    refreshVqbSql();
+  }).catch(e => { vq('#vqbTable').innerHTML = `<option value="">${esc(e.message)}</option>`; });
+
+  // ---- MySQL help pane ----
+  panes.help.innerHTML = '<p class="hint">Tap an example to load it into the SQL Editor. ' +
+    'Read-only examples run as-is; nothing here writes. Full reference: dev.mysql.com/doc/refman/8.0/en/</p>' +
+    MYSQL_HELP.map(([label, sql], i) =>
+      `<div class="toolbar"><button data-help-sql="${i}">${esc(label)}</button>
+       <code class="muted">${esc(sql)}</code></div>`).join('');
+  panes.help.querySelectorAll('[data-help-sql]').forEach(b => b.onclick = () => {
+    sqlText.value = MYSQL_HELP[+b.dataset.helpSql][1];
+    mount.querySelectorAll('.subtabs button')[1].click();
+    status('Example loaded in the SQL Editor — press Run SQL when ready.');
+  });
 }
 function renderLogView(viewId, type, title, sub) {
   const mount = $('#tab-' + viewId);
@@ -1983,12 +3296,14 @@ function renderScheduledTasks(onlyActive) {
   const viewId = onlyActive ? 'activescheduled' : 'scheduledtasks';
   const mount = $('#tab-' + viewId);
   mount.innerHTML = viewHead(onlyActive ? 'Show Active Scheduled Tasks' : 'Show Scheduled Tasks',
-    'Tasks Store Manager runs on this computer (automated import / backup reminders). Runs while the app is open, or headlessly via Windows Task Scheduler / cron with --run-scheduled (Addons → Open Windows Scheduler).') +
+    'Tasks Store Manager runs on this computer: backup tasks run a real store backup, URL import tasks download and import, pull tasks pull fresh data. File-source imports cannot run unattended (the file must be picked) — those are reminders only. Runs while the app is open, or headlessly via Windows Task Scheduler / cron with --run-scheduled (Addons → Open Windows Scheduler).') +
     scheduledTasksHtml(onlyActive) + `
     <div class="addform"><strong>Add task:</strong>
       <label>Name<input id="stName" placeholder="Nightly product import"></label>
-      <label>Type<select id="stType"><option value="import">Product import</option>
-        <option value="backup">Backup reminder</option><option value="pull">Pull store data</option></select></label>
+      <label>Type<select id="stType"><option value="import">Product import (URL runs; file = reminder)</option>
+        <option value="backup">Database backup (runs Backup Now)</option><option value="pull">Pull store data</option>
+        <option value="script">Automated script (Addons → Automated Scripts)</option></select></label>
+      <label>Script name<input id="stScript" placeholder="for script tasks"></label>
       <label>Frequency<select id="stFreq"><option value="hourly">Hourly</option>
         <option value="daily" selected>Daily</option><option value="weekly">Weekly</option></select></label>
       <label>Time<input id="stTime" type="time" value="02:00"></label>
@@ -2008,6 +3323,7 @@ function renderScheduledTasks(onlyActive) {
     if (!name) return status('Give the scheduled task a name first.');
     const tasks = getScheduledTasks();
     tasks.push({ id: Date.now(), name, type: mount.querySelector('#stType').value,
+      scriptName: mount.querySelector('#stScript') ? mount.querySelector('#stScript').value.trim() : '',
       frequency: mount.querySelector('#stFreq').value, time: mount.querySelector('#stTime').value,
       enabled: true });
     setScheduledTasks(tasks);
@@ -2069,7 +3385,7 @@ function renderAutoImport() {
     <button id="aiRun">Run now…</button>
   </div>
   <p class="hint">Mapping: the file uses the same columns as product Import (id, model, name, price, quantity,
-  weight, status, free_shipping, call_for_price, image, categories), matched by id first, then model.
+  weight, status, free_shipping, call_for_price, image, categories as IDs/names/paths separated by |), matched by id first, then model.
   Status: <b>${cfg.enabled ? 'enabled' : 'not enabled'}</b> — scheduled runs happen while Store Manager is open
   (see Addons → Show Scheduled Tasks). “Run now” imports immediately through the normal import pipeline.</p>
   <div id="aiStatus"></div>`;
@@ -2087,7 +3403,9 @@ function renderAutoImport() {
       setScheduledTasks(tasks);
     }
     renderAutoImport();
-    status(`Automated product import ${next.enabled ? 'enabled' : 'saved (disabled)'}.`);
+    status(next.enabled && next.source === 'file'
+      ? 'Automated import saved, but a FILE source cannot run unattended — scheduled runs will only remind you. Switch Source to URL (https) for hands-free imports.'
+      : `Automated product import ${next.enabled ? 'enabled' : 'saved (disabled)'}.`);
   };
   mount.querySelector('#aiRun').onclick = async () => {
     const next = read();
@@ -2110,21 +3428,35 @@ function renderAutoImport() {
 function applyProductImportRows(rows, sourceName) {
   const cap = capFor('importRows');
   let matched = 0, changed = 0;
+  const unresolvedCats = new Set();
   for (const r of rows.slice(0, cap)) {
     const p = state.products.find(x => (r.id && String(x.id) === String(r.id)) || (r.model && x.model === r.model));
     if (!p) continue;
     matched++;
     let dirty = false;
-    for (const k of ['model', 'name', 'categories', 'image'])
+    for (const k of ['model', 'name', 'image'])
       if (r[k] !== undefined && r[k] !== '' && String(p[k] ?? '') !== String(r[k])) { p[k] = r[k]; dirty = true; }
-    for (const k of ['price', 'weight'])
-      if (r[k] !== undefined && r[k] !== '' && +p[k] !== +r[k]) { p[k] = +r[k]; dirty = true; }
-    for (const k of ['quantity', 'status', 'free_shipping', 'call_for_price'])
+    if (r.categories !== undefined && String(r.categories).trim() !== '') {
+      const resolved = resolveCategoryImport(r.categories, state.categories);
+      resolved.unresolved.forEach(c => unresolvedCats.add(c));
+      const joined = resolved.ids.join('|');
+      if (joined && String(p.categories ?? '') !== joined) { p.categories = joined; dirty = true; }
+    }
+    for (const k of ['price', 'weight', 'quantity']) {
+      if (r[k] === undefined || r[k] === '') continue;
+      const v = parseImportNumber(r[k]);
+      if (!isNaN(v) && +p[k] !== v) { p[k] = v; dirty = true; }
+    }
+    for (const k of ['status', 'free_shipping', 'call_for_price'])
       if (r[k] !== undefined && r[k] !== '' && +p[k] !== parseInt(r[k], 10)) { p[k] = parseInt(r[k], 10); dirty = true; }
     if (dirty) { changed++; state.changed.set(String(p.id), p); }
   }
   renderProducts(); saveCache();
-  status(`Import ${sourceName}: ${rows.length} rows, ${matched} matched, ${changed} changed locally. Review, then Push products.`);
+  status(`Import ${sourceName}: ${rows.length} rows, ${matched} matched, ${changed} changed locally. Review, then Push products.`
+    + (unresolvedCats.size
+      ? ` ⚠ Category name(s) not found and NOT applied: ${[...unresolvedCats].slice(0, 8).join(', ')}${unresolvedCats.size > 8 ? '…' : ''} — check the spelling against the category tree.`
+      : ''));
+  return { matched, changed, unresolvedCategories: [...unresolvedCats] };
 }
 const INTEGRATIONS = {
   ebay: { title: 'eBay Integration', fields: [['username', 'eBay username'], ['appId', 'App ID (Client ID)'],
@@ -2607,14 +3939,42 @@ function renderPreferences() {
       <span class="hint">The folder your Zen Cart admin lives in for the store at the top of the window — many stores rename it. You can paste the full admin URL. Blank = ask next time you Open Admin.</span></label>
     <label>Auto-resize uploads by default
       <span><input type="checkbox" id="pfResize" ${p.resizeEnabled ? 'checked' : ''}> enabled</span></label>
-    <label>Max width <input id="pfResizeW" type="number" value="${esc(p.resizeMaxW)}" style="width:90px">
-      Max height <input id="pfResizeH" type="number" value="${esc(p.resizeMaxH)}" style="width:90px">
+    <label><input type="checkbox" id="pfConvertWebp" ${p.convertWebpToJpg ? 'checked' : ''}> Convert WebP/AVIF uploads to JPG
+      <span class="hint">Off by default — WebP pictures are kept as .webp and AVIF as .avif (resized in the same format when auto-resize applies; AVIF resizes on the server). Turn this on only if your store or theme cannot display WebP/AVIF; transparency is flattened on white.</span></label>
+    <label>Products — max width <input id="pfResizeW" type="number" min="0" max="10000" step="50" value="${esc(p.resizeMaxW)}" style="width:90px">
+      Max height <input id="pfResizeH" type="number" min="0" max="10000" step="50" value="${esc(p.resizeMaxH)}" style="width:90px">
       Quality <input id="pfResizeQ" type="number" min="10" max="100" value="${esc(p.resizeQuality)}" style="width:70px">
       Format <select id="pfResizeF">${['keep', 'jpeg', 'png', 'webp'].map(f =>
-        `<option value="${f}" ${p.resizeFormat === f ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+        `<option value="${f}" ${p.resizeFormat === f ? 'selected' : ''}>${f}</option>`).join('')}</select>
+      <span class="hint">Product main + additional pictures. The store also caps uploads per type (Zen Cart admin → Tools → zenX Store Manager → Overview → Image uploads); the smaller of the two sizes wins, never upscaled.</span></label>
+    <label>Categories — max width <input id="pfResizeCatW" type="number" min="0" max="10000" step="50" value="${esc(p.resizeCategoryMaxW)}" style="width:90px">
+      Max height <input id="pfResizeCatH" type="number" min="0" max="10000" step="50" value="${esc(p.resizeCategoryMaxH)}" style="width:90px">
+      Quality <input id="pfResizeCatQ" type="number" min="1" max="100" value="${esc(p.resizeCategoryQuality)}" style="width:70px">
+      <span class="hint">0 = use the store's category setting. Use the arrows to step by 50px.</span></label>
+    <label>Manufacturers — max width <input id="pfResizeManW" type="number" min="0" max="10000" step="50" value="${esc(p.resizeManufacturerMaxW)}" style="width:90px">
+      Max height <input id="pfResizeManH" type="number" min="0" max="10000" step="50" value="${esc(p.resizeManufacturerMaxH)}" style="width:90px">
+      Quality <input id="pfResizeManQ" type="number" min="1" max="100" value="${esc(p.resizeManufacturerQuality)}" style="width:70px">
+      <span class="hint">0 = use the store's manufacturer setting (logo uploads in Zen Cart admin use it today; this app has no manufacturer image upload yet).</span></label>
+    <label>Attributes — max width <input id="pfResizeAttrW" type="number" min="0" max="10000" step="50" value="${esc(p.resizeAttributeMaxW)}" style="width:90px">
+      Max height <input id="pfResizeAttrH" type="number" min="0" max="10000" step="50" value="${esc(p.resizeAttributeMaxH)}" style="width:90px">
+      Quality <input id="pfResizeAttrQ" type="number" min="1" max="100" value="${esc(p.resizeAttributeQuality)}" style="width:70px">
+      <span class="hint">0 = use the store's attribute setting.</span></label>
+    <label><input type="checkbox" id="pfNotifyDesktop" ${p.notifyDesktop !== false ? 'checked' : ''}> Desktop notifications (new orders, imports, scripts)
+      <button type="button" id="pfNotifyPerm">Allow notifications</button></label>
+    <label><input type="checkbox" id="pfNotifySound" ${p.notifySound !== false ? 'checked' : ''}> Notification sound</label>
+    <label><input type="checkbox" id="pfNotifyOrders" ${p.notifyOrders !== false ? 'checked' : ''}> Alert on new orders while the app is open</label>
+    <label>Gross-price tax % <input id="pfGrossTax" type="number" step="0.01" value="${esc(p.grossTaxPct || 7)}" style="width:80px">
+      <span class="hint">Used for gross (tax-inclusive) prices in Price Manager / Mass Changer.</span></label>
     <button id="pfSave" class="primary">Save preferences</button>
   </div>`;
   mount.querySelector('#pfTheme').onchange = e => setTheme(e.target.value);
+  const notifyPerm = mount.querySelector('#pfNotifyPerm');
+  if (notifyPerm) notifyPerm.onclick = async () => {
+    if (!window.Notification) return status('Desktop notifications are not available here.');
+    const r = await Notification.requestPermission();
+    status('Notification permission: ' + r);
+    if (r === 'granted') new Notification('zenX Store Manager', { body: 'Notifications are on.' });
+  };
   mount.querySelector('#pfSave').onclick = () => {
     savePrefs({
       theme: mount.querySelector('#pfTheme').value,
@@ -2625,7 +3985,21 @@ function renderPreferences() {
       resizeMaxW: parseInt(mount.querySelector('#pfResizeW').value, 10) || 1200,
       resizeMaxH: parseInt(mount.querySelector('#pfResizeH').value, 10) || 1200,
       resizeQuality: parseInt(mount.querySelector('#pfResizeQ').value, 10) || 85,
-      resizeFormat: mount.querySelector('#pfResizeF').value
+      resizeFormat: mount.querySelector('#pfResizeF').value,
+      convertWebpToJpg: mount.querySelector('#pfConvertWebp').checked,
+      resizeCategoryMaxW: Math.max(0, parseInt(mount.querySelector('#pfResizeCatW').value, 10) || 0),
+      resizeCategoryMaxH: Math.max(0, parseInt(mount.querySelector('#pfResizeCatH').value, 10) || 0),
+      resizeCategoryQuality: Math.min(100, Math.max(1, parseInt(mount.querySelector('#pfResizeCatQ').value, 10) || 90)),
+      resizeManufacturerMaxW: Math.max(0, parseInt(mount.querySelector('#pfResizeManW').value, 10) || 0),
+      resizeManufacturerMaxH: Math.max(0, parseInt(mount.querySelector('#pfResizeManH').value, 10) || 0),
+      resizeManufacturerQuality: Math.min(100, Math.max(1, parseInt(mount.querySelector('#pfResizeManQ').value, 10) || 90)),
+      resizeAttributeMaxW: Math.max(0, parseInt(mount.querySelector('#pfResizeAttrW').value, 10) || 0),
+      resizeAttributeMaxH: Math.max(0, parseInt(mount.querySelector('#pfResizeAttrH').value, 10) || 0),
+      resizeAttributeQuality: Math.min(100, Math.max(1, parseInt(mount.querySelector('#pfResizeAttrQ').value, 10) || 90)),
+      notifyDesktop: mount.querySelector('#pfNotifyDesktop').checked,
+      notifySound: mount.querySelector('#pfNotifySound').checked,
+      notifyOrders: mount.querySelector('#pfNotifyOrders').checked,
+      grossTaxPct: parseFloat(mount.querySelector('#pfGrossTax').value) || 0
     });
     const storeUrl = $('#storeUrl').value.trim();
     if (storeUrl && prefs().adminPath) rememberAdminPath(storeUrl, prefs().adminPath);
@@ -2636,7 +4010,8 @@ function renderPreferences() {
     }
     if (typeof lastResizeOpts !== 'undefined')
       lastResizeOpts = { enabled: prefs().resizeEnabled, maxWidth: prefs().resizeMaxW,
-        maxHeight: prefs().resizeMaxH, quality: prefs().resizeQuality, format: prefs().resizeFormat };
+        maxHeight: prefs().resizeMaxH, quality: prefs().resizeQuality, format: prefs().resizeFormat,
+        convertWebpToJpg: prefs().convertWebpToJpg === true };
     applyTheme();
     applyFilter();
     status('Preferences saved.');
@@ -2648,16 +4023,21 @@ function renderAppLanguage() {
   mount.innerHTML = viewHead('Application Language', 'The language Store Manager itself uses on this computer.') + `
   <div class="addform"><label>Language <select id="alLang">
       <option value="en" ${cur === 'en' ? 'selected' : ''}>English</option>
-      <option value="es" ${cur === 'es' ? 'selected' : ''}>Español (coming soon)</option>
-      <option value="fr" ${cur === 'fr' ? 'selected' : ''}>Français (coming soon)</option>
+      <option value="es" ${cur === 'es' ? 'selected' : ''}>Español</option>
+      <option value="fr" ${cur === 'fr' ? 'selected' : ''}>Français</option>
+      <option value="de" ${cur === 'de' ? 'selected' : ''}>Deutsch</option>
     </select></label>
     <button id="alSave" class="primary">Save language</button></div>
-  <p class="hint">English is the language available in v3.2.0; your choice is saved for when more
-  translations ship. This is separate from <b>Store Language</b> (Store tab), which manages the
-  languages your shoppers see.</p>`;
+  <p class="hint">Ribbon and core view names translate right away (hover a ribbon button);
+  the rest of the interface stays English for now — untranslated text is never hidden.
+  This is separate from <b>Store Language</b> (Store tab), which manages the
+  languages your shoppers see, and from multilingual product/category text
+  (Categories &amp; Products → Category details / Product text).</p>`;
   mount.querySelector('#alSave').onclick = () => {
     savePrefs({ appLanguage: mount.querySelector('#alLang').value });
-    status('Application language choice saved.');
+    if (window.ZenxCore) ZenxCore.init();
+    buildRibbon();
+    status('Application language saved — ribbon names updated.');
   };
 }
 
@@ -2893,12 +4273,26 @@ async function renderProfilePages(profileId) {
 
 // ---------- Links: Help / FAQ (offline) ----------
 const FAQ = [
+  ['Products', 'How do I clone / copy-paste a product?',
+   'Click the product, then Clone product in the inspector (or tick several and use Clone product(s) in the bulk bar). You pick the new model (a -COPY suggestion is filled in), the name, and whether the clone starts active or inactive — inactive is the safe default. The clone copies all product fields, descriptions in every language, meta tags, categories, attributes, quantity discounts, cross-sells, specials and featured rows. The picture reference is shared with the original, the barcode is cleared so two products never scan the same, and reviews/orders are never copied. Cloning writes to the store right away after you confirm — it is not a pending Push edit.'],
+  ['Products', 'How do I copy attributes from one product to another, or clear them?',
+   'Select the source product and press Copy attributes (inspector, bulk bar, or Store → Product Options & Values → Attributes). Then tick the target product(s) and press Paste attributes: REPLACE wipes each target\'s current attributes first, MERGE adds only missing option/value pairs. Clear attributes deletes every attribute row for the ticked/clicked product(s) and asks you to type CLEAR. Copy/paste/clear write to the store after confirmation and are audit-logged.'],
+  ['Orders', 'How do I print a credit memo?',
+   'Store → Orders: tick one order, press Credit Memo, enter the reason, and print. Lines and totals print as negative amounts with the credit due to the customer. Doc templates (next to it) edits the header line, invoice/packing footer, and credit memo reason/footer used on all three documents. Printing a credit memo does not refund money or change the order — refund in your payment processor and record it in your books.'],
+  ['Tools', 'What is the Visual Query Builder?',
+   'Tools → Custom SQL opens with the Visual Query Builder tab: pick a table, Load fields, tick the fields to show, add Where filters (field, operator, value), pick Order by and Limit, and the read-only SELECT is generated for you. Run query executes it through the guarded bridge (secret columns masked, 500-row cap), or Copy to SQL Editor to tweak it by hand. The SQL Editor tab has Format SQL and autocomplete for keywords, tables and fields; MySQL Help has tap-to-load example queries. Writes still need the checkbox plus a typed WRITE / WRITE-DESTROY confirmation.'],
+  ['Tools', 'What does Image diagnostics check?',
+   'Tools → Store Diagnostic → Image diagnostics scans the store (read-only, chunked so big catalogs are fine) and shows products with a picture, with no picture, and missing/broken (picture set but the file is not on the server), plus category/manufacturer pictures and image files nothing uses. Filter to missing/broken or unused only, jump to Edit Product, replace/upload a picture from the row, or export CSV/Excel. Unused files can be ticked and deleted — nothing deletes without a tick, the store re-checks each file is still unreferenced first, shared filenames (like a category picture used by many categories) are never deleted, and deletions are audit-logged. Results are cached on the store; press Rescan after big uploads.'],
   ['Scheduled tasks', 'Can scheduled tasks run when Store Manager is closed?',
    'Yes — launch the app with --run-scheduled (Windows Task Scheduler or cron): it connects with your saved store, runs due scheduled tasks headlessly, logs to scheduled.log in the app data folder, then quits. Addons → Open Windows Scheduler has a one-click “Create Windows task” button. Pending unpushed changes are never discarded by a scheduled run.'], 
   ['Connecting', 'How do I connect Store Manager to my store?',
    'Install/enable the zenX Store Manager plugin in Zen Cart, then in Zen Cart admin go to Tools → zenX Store Manager and generate an access token. In this app, enter your store URL (https://yourstore.com) and paste the token at the top, then press Connect / Pull. Settings → Connection Wizard walks you through it step by step.'],
   ['Connecting', 'What is the access token, and what happens if I regenerate it?',
-   'The token is the key this app uses to talk to your store plugin. Generating a new token in Zen Cart admin invalidates the old one immediately — every computer using the old token must be updated with the new one, or it will stop connecting. Treat the token like a password.'],
+   'The token is the key this app uses to talk to your store plugin — one named token per device or person, managed in Zen Cart admin → Tools → zenX Store Manager → Access Tokens. Generating an extra token does not disturb the others. Rotating a token replaces its secret and invalidates the old value immediately — it stops working at once, so have that device in hand to paste/scan the new value (shown once). Tokens can also expire (Security tab sets the lifetime; this app warns from 14 days out). Treat every token like a password, and revoke one right away if a device is lost.'],
+  ['Connecting', 'It says too many failed token attempts — am I locked out?',
+   'Failed token guesses are rate-limited on the store, per IP address and per presented token: after the configured number of failures (default 10 in 15 minutes) further attempts are refused for a lockout period that doubles on repeat. Blocked attempts do not extend the lockout, and a correct token after it clears the slate. If you locked yourself out with a mistyped token, wait out the minutes shown or clear lockouts in Zen Cart admin → Tools → zenX Store Manager → Security. Every failure and lockout is audit-logged there.'],
+  ['Zen Books', 'Why does Melio Approve ask for a 6-digit code?',
+   'Approving a Melio payment requires a step-up authenticator (TOTP) code, verified on the store — there is no skip, one code approves one payment, and until an authenticator is enrolled in Zen Cart admin → Tools → zenX Store Manager → Security, Approve is refused. This is separate from Melio\'s own sign-in MFA: it protects the approve action if a token or unlocked desktop is ever misused. Cancelling a draft needs no code.'],
   ['Connecting', 'It says the plugin is not installed, or a view says my plugin is older. What do I do?',
    'Core views work with older plugin versions. Newer views (Email Templates, SaleMaker, Users & Permissions, Tools, and so on) need the zenX Store Manager plugin v3.2.0 on the store. Update the plugin in Zen Cart, then Connect / Pull again. If nothing connects at all, check the store URL is https, the plugin is enabled, and the token is current.'],
   ['Connect fails with \'unable to verify the first certificate\' on my home/test box',
@@ -2922,7 +4316,7 @@ const FAQ = [
   ['Working with data', 'What are “all database fields” in the product inspector?',
    'Click a product and the inspector on the right shows every database field for that product — the standard Zen Cart columns plus custom fields your store added — all editable. Change a value, then save from the inspector. That means no product setting is out of reach, even ones with no button elsewhere in the app.'],
   ['Working with data', 'Import/export formats — what files can I use?',
-   'CSV, XML and Excel .xlsx, from any grid or from Store → Import/Export. Product imports match by id first, then model; columns include id, model, name, price, quantity, weight, status, free_shipping, call_for_price, image and categories (IDs separated by |). Customer imports match by id, then email. Imported changes stay local until you Push.'],
+   'CSV, XML and Excel .xlsx, from any grid or from Store → Import/Export. Product imports match by id first, then model; columns include id, model, name, price, quantity, weight, status, free_shipping, call_for_price, image and categories (IDs, names or Parent > Child paths, separated by | or ; — semicolon CSV files are detected automatically). Customer imports match by id, then email. Imported changes stay local until you Push.'],
   ['Store tasks', 'How do email templates work? Is there a backup?',
    'Store → Email Templates lists the store email templates. Pick one, edit it (click a placeholder chip like $EMAIL_FIRST_NAME to insert it at the cursor), watch the preview, then Save — the store keeps a backup of the previous file and tells you its name. Send test… emails a test to an address you type, only after you confirm; nothing is ever auto-sent.'],
   ['Store tasks', 'How do I create an order or a customer by hand?',
@@ -2937,6 +4331,12 @@ const FAQ = [
    'Some Linux systems lack FUSE, which AppImages normally need. Run it with --appimage-extract-and-run, for example: ./zenX-Store-Manager-3.2.1-x86_64.AppImage --appimage-extract-and-run — or use the extracted tar.gz build instead. Your data and license are unaffected.'],
   ['Troubleshooting', 'Windows: SmartScreen or Avast warns about the unsigned exe.',
    'The Windows build is not code-signed yet, so SmartScreen may show “Windows protected your PC” and antivirus tools like Avast may scan it on first run. If you downloaded it from us, click More info → Run anyway in SmartScreen, and let the antivirus scan finish. Only do this for a file you got from a source you trust.'],
+  ['Store tasks', 'Add/delete products, attributes, Price Manager, Mass Changer — where?',
+   'Categories & Products has Add product / Delete product(s) / Category details / Product text (every language, meta tags, WYSIWYG description, category image upload that never overwrites a shared filename). Attributes has Add attribute (option values are linked automatically, never orphaned) and Extended editor (downloadable file, attribute image, one-time price, variant stock when your store has a Stock by Attributes table). Store → Price Manager sets quantity-break discounts and group-pricing percentages with a gross (tax-inclusive) calculator. Tools → Mass Changer previews every change first — percent, smart .99 rounding, special price, quantity ±%, any field — and applies as pending changes until you Push.'],
+  ['Working with data', 'Import Wizard, Advanced Filters, Reports by Date, Automated Scripts?',
+   'Store → Import Wizard maps your file columns to store fields (CSV/XML/XLSX, delimiter choice, saved setups, create-if-not-found for products/categories/manufacturers/options/values/attributes, quantity discounts, specials, and an error report you can download). Created rows write to the store right away; updates to existing products stay pending until Push. Advanced Filters builds saved AND/OR conditions over products/orders/customers/attributes. Reports by Date aggregates on the server (cancelled/refunded statuses excluded from revenue) and includes a report designer with saved designs. Addons → Automated Scripts runs saved step lists (SQL, backup, pull, import URL, export, notify) now or on a schedule; write SQL needs the admin role.'],
+  ['Store tasks', 'Access Control, order addresses/coupon/tax, customer details?',
+   'Settings → Access Control adds local app users (viewer/editor/admin) with a PIN lock — it guards this computer only; your store token still governs the store. The order editor edits customer/delivery/billing addresses, coupon code and amount, a discount, and a tax override (blank keeps the current row, 0 removes it; gift-certificate and other totals rows are preserved). Orders can be filtered by status/date/amount/payment, and Manage statuses renames/adds/deletes statuses (delete is refused while orders use one). Customers → Customer details shows addresses, group pricing and recent orders, and can email or delete the customer.'],
   ['Troubleshooting', 'A view is empty or numbers look old.',
    'Views show the data you last pulled. Press Tools → Get Data from Web (or Connect / Pull) to refresh, and check the status bar for pending changes you have not posted yet. If a single new view reports an older plugin, update the store plugin to v3.2.0.']
 ];
@@ -2980,10 +4380,31 @@ async function runDueTasks() {
           applyProductImportRows(rows, cfg.url);
           status(`Scheduled task “${t.name}” ran — review pending products, then Push.`);
         } else {
-          status(`Scheduled task “${t.name}” is due — open Addons → Automated Product Import and press Run now (file imports need you to pick the file).`);
+          status(`Scheduled task “${t.name}” is due — REMINDER ONLY: file imports cannot run unattended. Open Addons → Automated Product Import and press Run now, or switch the source to a URL so it runs by itself.`);
         }
       } else if (t.type === 'backup') {
-        status(`Scheduled task “${t.name}” is due — Tools → Database Backup/Restore, or check Automated Backup is on.`);
+        // Actually run the backup (this used to be a reminder only,
+        // while the UI implied a backup had been scheduled).
+        if (state.demo) {
+          state.backups = state.backups || [];
+          state.backups.unshift({ file: `db_demo_scheduled_${new Date().toISOString().slice(0, 10)}.sql`,
+            size: 52100000, modified: new Date().toISOString().slice(0, 16).replace('T', ' ') });
+          saveCache();
+          status(`Scheduled task “${t.name}” ran — demo backup added to the list.`);
+        } else {
+          const r = await api32('tools_backup', { method: 'POST', body: { scope: 'full' } });
+          status(`Scheduled task “${t.name}” ran — backup created: ${r.file || r.filename || 'done'}${r.size ? ` (${fmtBytes(r.size)})` : ''}.`);
+        }
+      } else if (t.type === 'script') {
+        const script = window.ZenxCore
+          ? ZenxCore.getScripts().find(x => x.name === (t.scriptName || t.name.replace(/^Script: /, '')))
+          : null;
+        if (!script) status(`Scheduled script “${t.name}” skipped — script not found (Addons → Automated Scripts).`);
+        else {
+          const log = await ZenxCore.runScript(script);
+          status(`Scheduled script “${script.name}” ran: ${log.join(' · ')}`);
+          ZenxCore.notify('Script finished', script.name);
+        }
       } else if (t.type === 'pull') {
         if (state.demo || totalPending()) status(`Scheduled pull “${t.name}” skipped (${state.demo ? 'demo mode' : 'pending changes would be discarded'}).`);
         else { await pullAll(); status(`Scheduled task “${t.name}” pulled fresh store data.`); }
@@ -3212,5 +4633,10 @@ if (typeof module !== 'undefined') {
   module.exports = { RIBBON_TABS, VIEW_DEFS, ALL_VIEW_IDS, toggleFavorite, moveFavorite,
     searchOrderProducts, productAttributeGroups, attributeAdjustment, orderItemFromProduct,
     ordersOverTime, additionalReports, customReport, sqlKind, nextRunFor, taskDue, isSensitiveKey,
-    normalizeMeta, normalizeOrderStatuses, normalizeOrderDetail, THEMES, FAQ, diagRows, ebayRows, qbIif, qbCsvRows, normalizeAdminPath };
+    parseImportNumber, resolveCategoryImport, isRevenueOrder, orderAddressBlocks,
+    formatAddressLines, preservedTotals, orderItemForSave, orderDocHtml, normalizeOrderDetail,
+    normalizeMeta, normalizeOrderStatuses, normalizeOrderDetail, THEMES, FAQ, diagRows, ebayRows, qbIif, qbCsvRows, normalizeAdminPath,
+    cloneModelSuggestion, planAttributeCopy, creditMemoLines, buildVisualQuery, formatSql, sqlAutocomplete, VQB_OPS,
+    isStepUpCode, normalizeStepUpCode, tokenExpiryWarning, melioStepUpNotice,
+    formatBytes, classifyImageDiagnostics, imgDiagTiles, imgDiagExportRows, imgDiagSelectionTotals };
 }

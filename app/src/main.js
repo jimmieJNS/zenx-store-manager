@@ -179,7 +179,7 @@ ipcMain.handle('file:open', async () => {
 });
 ipcMain.handle('file:openImage', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile'],
-    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }] });
+    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif'] }] });
   if (r.canceled) return null;
   const buf = fs.readFileSync(r.filePaths[0]);
   if (buf.length > 25 * 1024 * 1024) throw new Error('That image is over 25 MB. Store Manager resizes before upload, but the original file itself is too large to open — please shrink it first.');
@@ -188,7 +188,7 @@ ipcMain.handle('file:openImage', async () => {
 
 ipcMain.handle('file:openImages', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'],
-    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }] });
+    filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif'] }] });
   if (r.canceled) return null;
   return r.filePaths.map(fp => {
     const buf = fs.readFileSync(fp);

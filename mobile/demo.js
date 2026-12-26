@@ -63,6 +63,10 @@
         delivery: { name: 'Demo Contractor LLC', company: '', street_address: '100 Demo Way', suburb: '', city: 'New Port Richey', postcode: '34652', state: 'FL', country: 'United States' },
         billing: { name: 'Demo Contractor LLC', company: '', street_address: '100 Demo Way', suburb: '', city: 'New Port Richey', postcode: '34652', state: 'FL', country: 'United States' } }
     }),
+    imageDiagnostics: { ok: true, cached: false, scanned_at: 'demo',
+      summary: { products_total: 8, products_ok: 4, products_no_image: 2,
+        products_missing: 2, categories_missing: 1, manufacturers_missing: 1,
+        unused_count: 3, unused_bytes: 259600 } },
     labels: { ok: true, available: true, labels: [
       { carrier: 'UPS', service: 'Ground', tracking_number: '1ZDEMO000000000001', status: 'created', cost: 9.42 } ],
       note: 'Demo label.' }

@@ -2,42 +2,42 @@
 (function (root) {
   function demoData() {
     const products = [
-      { id: 101, model: '101-SK', name: 'Gundlach Shark Knife', manufacturer: 'Gundlach', manufacturer_id: 3, price: 21.79, quantity: 7, weight: 0.4, status: 1, categories: '1', image: '', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-11-20', last_modified: '2026-12-15' },
-      { id: 102, model: 'LQ5182-5', name: 'Maxxi Summer Pearl SPC Vinyl Plank', manufacturer: 'Maxxi Floors', manufacturer_id: 5, price: 2.69, quantity: 0, weight: 41, status: 1, categories: '9|13|15', image: '', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-11-22', last_modified: '2026-12-15' },
-      { id: 103, model: '11024', name: 'Orcon CT-7 DS Double Stick Seam Tape', manufacturer: 'Orcon', manufacturer_id: 7, price: 34.58, quantity: 12, weight: 2.4, status: 1, categories: '1', image: '', tax_class_id: 1, free_shipping: 1, call_for_price: 0, virtual: 0, date_added: '2026-11-25', last_modified: '2026-12-14' },
+      { id: 101, model: '101-SK', name: 'Gundlach Shark Knife', manufacturer: 'Gundlach', manufacturer_id: 3, price: 21.79, quantity: 7, weight: 0.4, status: 1, categories: '1', image: 'gundlach/shark-knife.jpg', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-11-20', last_modified: '2026-12-15' },
+      { id: 102, model: 'LQ5182-5', name: 'Maxxi Summer Pearl SPC Vinyl Plank', manufacturer: 'Maxxi Floors', manufacturer_id: 5, price: 2.69, quantity: 0, weight: 41, status: 1, categories: '9|13|15', image: 'maxxi/summer-pearl.jpg', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-11-22', last_modified: '2026-12-15' },
+      { id: 103, model: '11024', name: 'Orcon CT-7 DS Double Stick Seam Tape', manufacturer: 'Orcon', manufacturer_id: 7, price: 34.58, quantity: 12, weight: 2.4, status: 1, categories: '1', image: 'orcon/tape-missing.jpg', tax_class_id: 1, free_shipping: 1, call_for_price: 0, virtual: 0, date_added: '2026-11-25', last_modified: '2026-12-14' },
       { id: 104, model: 'DENRCU1', name: 'Nuvelle Density RCU Honey Pecan', manufacturer: 'Nuvelle', manufacturer_id: 9, price: 3.19, quantity: 0, weight: 38, status: 1, categories: '9|13', image: '', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-12-01', last_modified: '2026-12-15' },
-      { id: 105, model: 'BHK-A', name: 'Bona Hardwood Floor Cleaner 32oz', manufacturer: 'Bona', manufacturer_id: 11, price: 12.99, quantity: 24, weight: 2.2, status: 1, categories: '1', image: '', tax_class_id: 1, free_shipping: 1, call_for_price: 0, virtual: 0, date_added: '2026-12-02', last_modified: '2026-12-15' },
+      { id: 105, model: 'BHK-A', name: 'Bona Hardwood Floor Cleaner 32oz', manufacturer: 'Bona', manufacturer_id: 11, price: 12.99, quantity: 24, weight: 2.2, status: 1, categories: '1', image: 'bona/cleaner.jpg', tax_class_id: 1, free_shipping: 1, call_for_price: 0, virtual: 0, date_added: '2026-12-02', last_modified: '2026-12-15' },
       { id: 106, model: 'VS-WS36', name: 'Vision White Shaker Base Cabinet 36"', manufacturer: 'Vision Cabinet Source', manufacturer_id: 13, price: 289.00, quantity: 0, weight: 65, status: 1, categories: '20', image: '', tax_class_id: 1, free_shipping: 0, call_for_price: 1, virtual: 0, date_added: '2026-12-03', last_modified: '2026-12-14' },
-      { id: 107, model: 'AR-50LB', name: 'Ardex Feather Finish 10lb', manufacturer: 'Ardex', manufacturer_id: 15, price: 48.50, quantity: 3, weight: 10, status: 1, categories: '1', image: '', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-12-04', last_modified: '2026-12-13' },
-      { id: 108, model: 'OLD-1', name: 'Discontinued Sample (inactive)', manufacturer: 'Gundlach', manufacturer_id: 3, price: 9.99, quantity: 0, weight: 1, status: 0, categories: '1', image: '', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-10-01', last_modified: '2026-12-01' }
+      { id: 107, model: 'AR-50LB', name: 'Ardex Feather Finish 10lb', manufacturer: 'Ardex', manufacturer_id: 15, price: 48.50, quantity: 3, weight: 10, status: 1, categories: '1', image: 'ardex/feather-missing.jpg', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-12-04', last_modified: '2026-12-13' },
+      { id: 108, model: 'OLD-1', name: 'Discontinued Sample (inactive)', manufacturer: 'Gundlach', manufacturer_id: 3, price: 9.99, quantity: 0, weight: 1, status: 0, categories: '1', image: 'old/sample.jpg', tax_class_id: 1, free_shipping: 0, call_for_price: 0, virtual: 0, date_added: '2026-10-01', last_modified: '2026-12-01' }
     ];
     const cfg = (id, title, value, group, description, sensitive) =>
       ({ id, title, value, group, description: description || '', sensitive: sensitive ? 1 : 0 });
     return {
       products,
       categories: [
-        { id: 9, name: 'Flooring', path: 'Flooring', parent_id: 0, status: 1, sort_order: 1, image: '' },
-        { id: 13, name: 'Vinyl Plank', path: 'Flooring > Vinyl Plank', parent_id: 9, status: 1, sort_order: 2, image: '' },
+        { id: 9, name: 'Flooring', path: 'Flooring', parent_id: 0, status: 1, sort_order: 1, image: 'categories/flooring.jpg' },
+        { id: 13, name: 'Vinyl Plank', path: 'Flooring > Vinyl Plank', parent_id: 9, status: 1, sort_order: 2, image: 'categories/flooring.jpg' },
         { id: 15, name: 'SPC Vinyl Plank', path: 'Flooring > Vinyl Plank > SPC Vinyl Plank', parent_id: 13, status: 1, sort_order: 1, image: '' },
         { id: 16, name: 'Moldings', path: 'Flooring > Vinyl Plank > Moldings', parent_id: 13, status: 1, sort_order: 2, image: '' },
-        { id: 14, name: 'Carpet', path: 'Flooring > Carpet', parent_id: 9, status: 1, sort_order: 3, image: '' },
+        { id: 14, name: 'Carpet', path: 'Flooring > Carpet', parent_id: 9, status: 1, sort_order: 3, image: 'categories/carpet-missing.jpg' },
         { id: 1, name: 'Tools & Supplies', path: 'Tools & Supplies', parent_id: 0, status: 1, sort_order: 4, image: '' },
         { id: 20, name: 'Cabinets', path: 'Cabinets', parent_id: 0, status: 1, sort_order: 5, image: '' },
         { id: 21, name: 'Clearance (hidden)', path: 'Clearance (hidden)', parent_id: 0, status: 0, sort_order: 99, image: '' }
       ],
       manufacturers: [
-        { id: 3, name: 'Gundlach', image: '', url: 'https://example.com/gundlach' },
+        { id: 3, name: 'Gundlach', image: 'manufacturers/gundlach.png', url: 'https://example.com/gundlach' },
         { id: 5, name: 'Maxxi Floors', image: '', url: '' },
-        { id: 7, name: 'Orcon', image: '', url: '' },
+        { id: 7, name: 'Orcon', image: 'manufacturers/orcon-missing.png', url: '' },
         { id: 9, name: 'Nuvelle', image: '', url: '' },
         { id: 11, name: 'Bona', image: '', url: '' },
         { id: 13, name: 'Vision Cabinet Source', image: '', url: '' },
         { id: 15, name: 'Ardex', image: '', url: '' }
       ],
       options: [
-        { id: 1, name: 'Color', sort_order: 1, type: 0 },
-        { id: 2, name: 'Size', sort_order: 2, type: 0 },
-        { id: 3, name: 'Finish', sort_order: 3, type: 0 }
+        { id: 1, name: 'Color', sort_order: 1, type: 'Dropdown', type_id: 0 },
+        { id: 2, name: 'Size', sort_order: 2, type: 'Dropdown', type_id: 0 },
+        { id: 3, name: 'Finish', sort_order: 3, type: 'Radio', type_id: 2 }
       ],
       option_values: [
         { id: 1, name: 'Honey Pecan', option_id: 1, option_count: 1, option_name: 'Color', sort_order: 1 },
@@ -323,6 +323,22 @@
           3: ['customers', 'orders']
         }
       },
+      imageDiagnosticsFiles: [
+        { path: 'gundlach/shark-knife.jpg', size: 48210, modified: '2026-12-10 09:12:00' },
+        { path: 'gundlach/shark-knife_01.jpg', size: 39100, modified: '2026-12-10 09:13:00' },
+        { path: 'gundlach/shark-knife_MED.jpg', size: 18200, modified: '2026-12-10 09:13:00' },
+        { path: 'gundlach/shark-knife_LRG.jpg', size: 96400, modified: '2026-12-10 09:13:00' },
+        { path: 'maxxi/summer-pearl.jpg', size: 51200, modified: '2026-12-11 10:00:00' },
+        { path: 'maxxi/summer-pearl_01.jpg', size: 44800, modified: '2026-12-11 10:01:00' },
+        { path: 'bona/cleaner.jpg', size: 27400, modified: '2026-12-09 08:30:00' },
+        { path: 'old/sample.jpg', size: 12300, modified: '2026-10-01 08:00:00' },
+        { path: 'categories/flooring.jpg', size: 33100, modified: '2026-12-08 11:00:00' },
+        { path: 'manufacturers/gundlach.png', size: 8400, modified: '2026-12-08 11:05:00' },
+        { path: 'no_image.jpg', size: 2100, modified: '2026-01-01 00:00:00' },
+        { path: 'orphan-old-banner.jpg', size: 187000, modified: '2025-06-14 12:00:00' },
+        { path: 'categories/unused-cat.jpg', size: 25600, modified: '2025-08-02 12:00:00' },
+        { path: 'shark-knife.jpg', size: 47000, modified: '2025-09-19 12:00:00' }
+      ],
       diagnostics: {
         zen_cart_version: '2.1.0 (demo)', php_version: '8.2.36', mysql_version: '10.11.6-MariaDB',
         server: 'Apache (demo)', database: 'demo_store', database_size_mb: 412,

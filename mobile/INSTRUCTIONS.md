@@ -11,9 +11,9 @@ phone, tap **Try demo data** to click through with sample data, or
 **Connect a store** and enter:
 
 - Store URL: `https://staging.jnsflooringandsupplies.com`
-- Access token: the same Store Manager token the desktop app uses
-  (admin → Tools → zenX Store Manager → Generate access token; generating
-  a new one invalidates the old one everywhere).
+- Access token: a Store Manager token for this phone
+  (admin → Tools → zenX Store Manager → generate a named token, one per
+  device/person; each can be revoked on its own).
 
 ## Install on your home screen
 
@@ -28,7 +28,7 @@ offline from the last pulled data (with a stale-data banner).
 
 - **Home:** sales today / 7 days / 30 days / all time, 30-day sales
   chart, orders by status, top products, top customers, low stock.
-- **Orders:** list, filter by status, search; tap an order for items,
+- **Orders:** **＋ Create Order** (pick an existing customer or type a new one, search and tap products to add them, set qty/price, shipping, payment method and status, confirm the total — no payment is taken on the phone); list, filter by status, search; tap an order for items,
   totals, addresses, status history and shipping/tracking status.
   Update the status from the phone (confirm first; optional
   "email the customer" sends a status email through the store).
@@ -68,7 +68,7 @@ secrets; each phone connects with its own saved token.
 ## Limits (v1)
 
 - No label buying from mobile (status/tracking only).
-- No order/customer creation from mobile (desktop/admin does that).
+- Orders can be created from mobile; customer creation happens inline on the Create Order form.
 - Camera barcode scanning depends on browser support; typing the
   barcode/model always works.
 - Orders/customers lists pull the most recent 500.
@@ -94,3 +94,84 @@ secrets; each phone connects with its own saved token.
   **🔔 Simulate a new order (test alert)**.
 - Alerts only fire while the app is open (foreground or recently used);
   this is not a push-notification service, so a closed app stays quiet.
+
+## Update Dec 18, 2026 (Mobile v10 — Create Order + version at top)
+- The version now shows at the top next to **zenX Mobile** (v10), so you can tell at a glance whether the phone updated.
+- **Orders → ＋ Create Order** places an order from the phone using the same plugin API as the desktop app.
+- Update check: the app now asks the browser to check for a new version every time it opens or comes back to the front, and reloads itself once when a new version takes over. If the top still does not show the new version, close the app fully and reopen it.
+
+## Update Dec 18, 2026 (Mobile v11 — stock, payment + shipping recording)
+
+- Create Order now has a **shipping method drop-down** (Store Pickup, Vendor Pickup, UPS/FedEx/USPS, Freight, Local Delivery, Other) and records the shipping title, module code and cost on the order.
+- **Amount paid** field: blank = paid in full, enter a deposit if partial, Quote Only / On Account = $0. The amount is recorded in the zenX Order Payments ledger (needs plugin v3.4.4) and `balance_due` is set.
+- Shelf stock is decremented when the order is created (quotes and drop-ship/vendor items are not decremented).
+- Payment method drop-down now also records the payment module code (in-store cash/card/Zelle) and an optional payment reference (check # / Zelle ref).
+
+## Update Dec 18, 2026 (Mobile v12 — live shipping rates + Credit Card saving)
+- Create Order: enter the ship-to ZIP (prefilled from an existing customer's address), pick UPS / FedEx / USPS / Freight, and the live rate from the store's zenX Shipping module fills in automatically. **Get shipping rates** lists every service — tap one to use it. A carrier order can no longer save with $0 shipping by accident (a real FREE-shipping $0 rate still works).
+- Payment: choosing **Credit Card** (also Check / PayPal) now saves its module code on the order, so the admin Payment/Shipping column is no longer blank. Requires plugin v3.4.5 for live rates.
+
+## Update Dec 18, 2026 (push notifications — locked phone) v13
+
+- New orders now send a real **Web Push** from the store (Store Manager
+  plugin v3.4.6+): your phone plays its notification tone and vibrates
+  **even when the phone is locked and the app is closed**. Tap the
+  notification to open the order.
+- **Turn it on:** Stores tab → **Enable push notifications** → Allow.
+  A test push is sent right away; **Send test push** re-checks any time.
+  Lock the phone and listen for the tone.
+- No tone? Phone Settings → Apps → this app (or Chrome) → Notifications
+  on **with sound**; Do Not Disturb off or allow this app through;
+  Battery → Unrestricted. Android controls the tone — pick it in the
+  app's notification settings.
+- Push is tied to the active store; switching stores re-subscribes.
+  Existing orders never push — only orders after you enable it.
+
+
+## v14
+
+Create Order searches the whole catalog by model/SKU, name, manufacturer or barcode. Products with options show attribute selectors (with price adjustments) on the order line — no manual typing needed. Needs plugin v3.4.7 for the selectors.
+
+## Swipe to delete (v15, orders added v16, touch fix v17)
+
+Swipe left on an order (or tap the \u2039 on the row's right edge to reveal Delete), a customer, a saved store, a Create Order line, or a counted-this-session entry to reveal **Delete** (a long swipe asks right away). Confirm, and you get a few seconds to tap **Undo** before it is final — an order or customer is only deleted from the store after the Undo time runs out. Deleting an order is permanent after that; orders paid fully with store credit read **Store Credit** (not Gift Certificate/Coupon).
+
+## v18 (2026-12-24)
+
+Clone a product (inactive, own model, barcode cleared), copy/paste/clear
+attributes, credit memo printing, image diagnostics summary card
+(full table + delete stay on desktop), add/delete product, customer
+addresses + pricing group, token-expiry warning banner, and all
+orders/customers pulled (paged, no 1000 ceiling). Needs plugin v3.5.0
+for the new actions; older plugins degrade with a clear error.
+
+## v19 (2026-12-25) — product picture upload
+
+Mobile had no image upload before v19 (image diagnostics summary only),
+so the desktop WebP-to-JPG, per-type resize and Push-highlight changes
+had nothing to apply to on the phone. Now: open a product → **Picture**
+→ **Upload / replace main picture** or **Add additional picture**
+(camera or gallery). The upload goes straight to the store through the
+plugin API, so WebP converts to JPG and the store's Products size limit
+(Tools → zenX Store Manager → Image uploads) applies exactly like
+desktop/admin — and it is **live right away, no Push step** (mobile has
+no Push products; saves write direct). Phone photos over ~7.5 MB are
+shrunk on the phone first (max 2000px) to fit the plugin's 8 MB limit.
+Needs plugin v3.5.1+ for WebP conversion, v3.5.3+ for per-type limits.
+
+## v20 (2026-12-25) — WebP kept by default, store decides
+
+Supersedes the v19 WebP wording above. Mobile no longer treats WebP
+as always-converted-to-JPG: the server plugin decides whether WebP
+is kept (the default) or converted to JPG, per the store setting,
+and mobile never forces JPG for WebP. Pictures up to ~7.5 MB —
+WebP included, and the file picker accepts WebP — are sent
+untouched for the server to keep/convert/resize. The one exception
+is the over-~7.5 MB shrink on the phone (max 2000px, to fit the
+plugin's 8 MB limit): a WebP shrinks to WebP when the phone's
+browser canvas can encode WebP, so the store setting still
+decides; only when canvas cannot encode WebP does it shrink to
+JPG, and the confirmation toast says so. The toast wording follows
+the server's `converted_from_webp` flag — "WebP converted to JPG by
+the store setting" only when the store actually converted, "kept
+as WebP" when it did not.

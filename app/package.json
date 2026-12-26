@@ -50,8 +50,8 @@
   "scripts": {
     "dist:win": "electron-builder --win portable zip --x64",
     "start": "electron .",
-    "test": "node test/csv.test.js && node test/formats.test.js && node test/helpers.test.js && node test/license.test.js && node test/views32.test.js",
+    "test": "node test/csv.test.js && node test/formats.test.js && node test/helpers.test.js && node test/license.test.js && node test/views32.test.js && node test/gaps.test.js && node test/security.test.js && node test/image-diagnostics.test.js && node test/critical-bugs.test.js && node test/missing-core.test.js",
     "dist:linux": "electron-builder --linux AppImage --x64"
   },
-  "version": "3.2.19"
+  "version": "3.3.6"
 }

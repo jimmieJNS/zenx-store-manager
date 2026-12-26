@@ -114,8 +114,8 @@
     };
   }
 
-  const FORMAT_MIME = { jpeg: 'image/jpeg', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
-  const FORMAT_EXT = { jpeg: 'jpg', jpg: 'jpg', png: 'png', webp: 'webp', gif: 'gif' };
+  const FORMAT_MIME = { jpeg: 'image/jpeg', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif' };
+  const FORMAT_EXT = { jpeg: 'jpg', jpg: 'jpg', png: 'png', webp: 'webp', avif: 'avif', gif: 'gif' };
 
   function formatFromFilename(name) {
     const ext = String(name || '').split('.').pop().toLowerCase();
@@ -133,28 +133,116 @@
 
   // Decide what an upload should do. Returns {action:'original'|'convert', ...}
   // GIF + keep-format always uploads the original so animation survives.
+  // WebP is KEPT as WebP by default (v3.3.4): it only converts to JPG
+  // when opts.convertWebpToJpg is true (the Preferences checkbox, off
+  // by default) — then transparency is flattened on white, quality 90,
+  // whatever the resize/format settings say. A saved 'webp' output
+  // format is allowed again. Kept WebP that needs resizing re-encodes
+  // as WebP on the canvas (image/webp, opts.quality).
   function planImageUpload(filename, width, height, opts) {
     const o = opts || {};
     const format = String(o.format || 'keep').toLowerCase();
     const srcFormat = formatFromFilename(filename);
     const dims = calcResize(width, height, o.maxWidth, o.maxHeight);
+    if ((srcFormat === 'webp' || srcFormat === 'avif')
+        && o.convertWebpToJpg === true) {
+      const useDims = o.enabled && dims.resized;
+      return {
+        action: 'convert',
+        reason: srcFormat + '-to-jpg',
+        width: useDims ? dims.width : width,
+        height: useDims ? dims.height : height,
+        filename: resizeFilename(filename, 'jpeg'),
+        format: 'jpeg',
+        mime: 'image/jpeg',
+        flattenWhite: true,
+        quality: 90,
+        convertedFromWebp: srcFormat === 'webp',
+        convertedFromAvif: srcFormat === 'avif'
+      };
+    }
+    // AVIF kept (default, like WebP): upload the original bytes and
+    // let the server resize in AVIF format — Chromium canvas cannot
+    // encode image/avif, so a client re-encode would silently
+    // become PNG. An explicit non-keep output format still converts
+    // client-side (decode AVIF, encode jpeg/png/webp).
+    if (srcFormat === 'avif' && (format === 'keep' || format === 'avif'))
+      return { action: 'original', reason: 'avif-keep', width, height,
+        filename, format: 'avif', convertedFromAvif: false };
+    if (format === 'avif' && srcFormat !== 'avif')
+      return { action: 'original', reason: 'avif-target-unsupported',
+        width, height, filename, format: srcFormat };
     if (srcFormat === 'gif' && format === 'keep')
       return { action: 'original', reason: 'gif-keep', width, height, filename, format: 'gif' };
     if (!o.enabled && format === 'keep')
       return { action: 'original', reason: 'resize-off', width, height, filename, format: srcFormat };
     const outFormat = format === 'keep' ? (srcFormat || 'jpeg') : format;
-    if (!dims.resized && outFormat === srcFormat)
+    if (outFormat === srcFormat && (!o.enabled || !dims.resized))
       return { action: 'original', reason: 'already-fits', width, height, filename, format: srcFormat };
     return {
       action: 'convert',
-      reason: dims.resized ? 'resize' : 'format-change',
+      reason: dims.resized && o.enabled ? 'resize' : 'format-change',
       width: o.enabled ? dims.width : width,
       height: o.enabled ? dims.height : height,
       filename: resizeFilename(filename, outFormat),
       format: outFormat,
       mime: mimeForFormat(outFormat),
-      flattenWhite: outFormat === 'jpeg'
+      flattenWhite: outFormat === 'jpeg',
+      quality: o.quality || 90,
+      // True only when a WebP source actually becomes JPG (the opt-in
+      // above, or an explicit jpeg output format) — status wording
+      // must never claim a conversion that did not happen.
+      convertedFromWebp: srcFormat === 'webp' && outFormat === 'jpeg',
+      convertedFromAvif: srcFormat === 'avif' && outFormat === 'jpeg'
     };
+  }
+
+  // "photo.webp" -> "photo.jpg"; anything else unchanged.
+  function webpToJpgFilename(name) {
+    return /\.(webp|avif)$/i.test(String(name || ''))
+      ? String(name).replace(/\.(webp|avif)$/i, '.jpg') : name;
+  }
+  // Demo/local name for a raw-bytes upload path (category/attribute):
+  // the .jpg name only when the convert-to-JPG setting is on, else the
+  // WebP name is kept exactly as picked.
+  function webpUploadFilename(name, convertWebpToJpg) {
+    return convertWebpToJpg === true ? webpToJpgFilename(name) : name;
+  }
+
+  // Per-type image resize request fragment for upload_media /
+  // additional_image_upload (v3.3.3, plugin v3.5.3 per-type server
+  // settings). The store's per-type setting is the cap; a desktop
+  // size here can only shrink further (smallest wins server-side).
+  // Category/manufacturer/attribute desktop sizes default to 0 =
+  // "use the store setting" so raising the store limit is never
+  // silently overridden by a stale desktop default. Master
+  // auto-resize OFF sends server_resize:'off' (that picture is
+  // uncapped). convert_webp_to_jpg rides along in every case —
+  // explicitly false by default — so the plugin keeps WebP as WebP
+  // unless the user opted in to JPG conversion in Preferences.
+  function imageResizeRequest(prefs, type) {
+    const p = prefs || {};
+    const t = ['products', 'categories', 'manufacturers', 'attributes']
+      .includes(type) ? type : 'products';
+    const convert = p.convertWebpToJpg === true;
+    if (p.resizeEnabled === false)
+      return { image_type: t, server_resize: 'off', convert_webp_to_jpg: convert, convert_avif_to_jpg: convert };
+    const cap = (w, h, q, format) => {
+      const mw = Math.max(0, parseInt(w, 10) || 0);
+      const mh = Math.max(0, parseInt(h, 10) || 0);
+      if (!mw && !mh) return { image_type: t, convert_webp_to_jpg: convert, convert_avif_to_jpg: convert };
+      return { image_type: t, convert_webp_to_jpg: convert, convert_avif_to_jpg: convert,
+        resize: { max_width: mw, max_height: mh,
+        quality: Math.min(100, Math.max(1, parseInt(q, 10) || 90)),
+        format: format || 'keep' } };
+    };
+    if (t === 'categories')
+      return cap(p.resizeCategoryMaxW, p.resizeCategoryMaxH, p.resizeCategoryQuality);
+    if (t === 'manufacturers')
+      return cap(p.resizeManufacturerMaxW, p.resizeManufacturerMaxH, p.resizeManufacturerQuality);
+    if (t === 'attributes')
+      return cap(p.resizeAttributeMaxW, p.resizeAttributeMaxH, p.resizeAttributeQuality);
+    return cap(p.resizeMaxW, p.resizeMaxH, p.resizeQuality, p.resizeFormat);
   }
 
   // eMagicOne-style view rules (Dec 15, 2026):
@@ -260,6 +348,7 @@
 
   const api = { buildTree, fieldKind, coerceFieldValue, descendantIds, isDescendant, canReparent, recomputePaths, viewLayout,
     calcResize, formatFromFilename, mimeForFormat, resizeFilename, planImageUpload,
+    webpToJpgFilename, webpUploadFilename, imageResizeRequest,
     classifyPluginModule, pluginModuleDisplayName, normalizePluginList };
   if (typeof module !== 'undefined') module.exports = api; else root.ZenxHelpers = api;
 })(typeof window !== 'undefined' ? window : globalThis);
